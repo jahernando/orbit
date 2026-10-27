@@ -1,7 +1,7 @@
-"""test_ledger_check.py — `ledger --check` sin ficheros (ADR-053).
+"""test_ledger_check.py — `ledger <p> check` sobre el libro (ADR-053/054).
 
-Errores (justificantes, referencias, números repetidos, entradas ilegibles),
-los dos avisos (pedido abierto, documento sin movimiento) y la integración:
+Errores (justificante inexistente, categoría, numeración), los avisos
+(compromiso abierto, documento económico sin entrada) y la integración:
 `orbit doctor` solo ve los errores, el código de salida y `.ledger-ignore`.
 """
 
@@ -9,11 +9,20 @@ from datetime import date
 
 import pytest
 
+from core.ledger_book import init_book
 from views.ledger_check import (
     ERROR, WARNING, IGNORE_FILE, check_ledger, run_ledger_check,
 )
 
 TODAY = date(2026, 9, 29)
+
+HEAD = """# 💶 Ledger — ⚙️proyx
+
+- 🏷️ Partida: 1234.AB12.64100
+- 📆 Validez: 2026-01-01 → 2028-12-31
+
+## Movimientos
+"""
 
 
 @pytest.fixture
@@ -28,17 +37,21 @@ def proj(tmp_path, monkeypatch):
     monkeypatch.setattr("core.config.ORBIT_HOME", tmp_path)
     monkeypatch.setattr("core.config._ORBIT_JSON", tmp_path / "orbit.json")
     monkeypatch.setattr("core.log.PROJECTS_DIR", tmp_path)
+    init_book(p, "1234.AB12.64100", date(2026, 1, 1), date(2028, 12, 31))
     return p
 
 
 def _pdf(proj, name):
     (proj / "cloud" / "logs" / name).write_text("%PDF")
-    return f"cloud/logs/{name}"
+    return f"./cloud/logs/{name}"
 
 
-def _write(proj, *entries):
-    (proj / "logbook.md").write_text("# Logbook\n\n" + "\n".join(
-        f"{d} 💶 {h}\n  {b}\n" for d, h, b in entries))
+def _book(proj, *entries):
+    """Escribe el libro a mano, con su rastro en el logbook (sin avisos de rastro)."""
+    (proj / "ledger.md").write_text(HEAD + "".join(f"\n{e}\n" for e in entries))
+    nums = [e.split()[2] for e in entries]
+    (proj / "logbook.md").write_text("# Logbook\n\n" + "".join(
+        f"2026-06-01 💶 x · ledger {n} #gasto\n" for n in nums))
 
 
 def _find(proj, level=None, text=""):
@@ -46,101 +59,82 @@ def _find(proj, level=None, text=""):
             if (level is None or f.level == level) and text in f.msg]
 
 
-INGRESO = ("2026-07-01", "Dotación #ingreso", "🏷️ p · 💶 20.000,00")
+INGRESO = "- 💶 0001 Dotación #ingreso\n  📅 2026-06-01 · 👤 Agencia · 💶 20.000,00"
+
+
+def _folla(num="0002", when="2026-06-01", link=None):
+    title = f"[Folla]({link})" if link else "Folla"
+    return (f"- 💶 {num} {title} #compromiso\n"
+            f"  📅 {when} · 🗂️ viajes · 👤 Prov · 💶 -100,00")
 
 
 class TestErrors:
 
     def test_justificante_inexistente(self, proj):
-        _write(proj, ("2026-08-31", "[Dietas](cloud/logs/no.pdf) #gasto",
-                      "🏷️ p · 💶 -10,00"))
+        _book(proj, INGRESO, _folla(link="./cloud/logs/no.pdf"))
         assert _find(proj, ERROR, "no existe")
 
-    def test_gasto_sin_justificante(self, proj):
-        _write(proj, ("2026-08-31", "Dietas #gasto", "🏷️ p · 💶 -10,00"))
-        assert _find(proj) == []          # el justificante es opcional
+    def test_sin_categoria(self, proj):
+        _book(proj, INGRESO, "- 💶 0002 Dietas #gasto\n  📅 2026-06-01 · 👤 A · 💶 -10,00")
+        assert _find(proj, ERROR, "sin categoría")
 
-    def test_ingreso_sin_justificante_no_se_canta(self, proj):
-        _write(proj, INGRESO)
+    def test_numeracion(self, proj):
+        _book(proj, INGRESO, _folla(num="0003"))
+        assert _find(proj, ERROR, "no correlativa")
+
+    def test_libro_limpio(self, proj):
+        _book(proj, INGRESO)
         assert check_ledger(proj, today=TODAY) == []
 
-    def test_referencia_rota_e_id_repetido(self, proj):
-        f = _pdf(proj, "2026-09-01_folla.pdf")
-        _write(proj,
-               ("2026-09-01", f"[Folla]({f}) #compromiso", "💶 -1,00 · 🆔 P01"),
-               ("2026-09-02", f"[Folla 2]({f}) #compromiso", "💶 -2,00 · 🆔 P01"),
-               ("2026-09-03", f"[Fra]({f}) #gasto", "💶 -1,00 · 🔗 P09"))
-        assert _find(proj, ERROR, "repetido")
-        assert _find(proj, ERROR, "P09 no es ningún compromiso")
-
-    def test_factura_repetida(self, proj):
-        f = _pdf(proj, "2026-08-31_x.pdf")
-        _write(proj, ("2026-08-01", f"[A]({f}) #gasto", "💶 -1,00 · 🆔 F1"),
-               ("2026-09-20", f"[B]({f}) #gasto", "💶 -2,00 · 🆔 F1"))
-        assert _find(proj, ERROR, "la referencia F1 está en dos gastos")
-
-    def test_sin_importe(self, proj):
-        _write(proj, ("2026-09-01", "Folla #compromiso", "🆔 P01"))
-        assert _find(proj, ERROR, "sin importe")
-
-    def test_ledger_limpio(self, proj):
-        f = _pdf(proj, "2026-08-31_dietas.pdf")
-        _write(proj, ("2026-08-31", f"[Dietas]({f}) #gasto", "🏷️ p · 💶 -10,00"))
+    def test_sin_libro_no_hay_nada(self, proj):
+        (proj / "ledger.md").unlink()
         assert check_ledger(proj, today=TODAY) == []
 
 
 class TestWarnings:
 
-    def test_pedido_abierto_mucho_tiempo(self, proj):
-        f = _pdf(proj, "2026-06-01_folla.pdf")
-        _write(proj, ("2026-06-01", f"[Folla]({f}) #compromiso", "💶 -1,00 · 🆔 P01"))
+    def test_compromiso_abierto_mucho_tiempo(self, proj):
+        _book(proj, INGRESO, _folla(when="2026-06-01"))
         assert _find(proj, WARNING, "abierto hace 120 días")
 
     def test_umbral_configurable(self, proj, tmp_path):
         (tmp_path / "orbit.json").write_text('{"ledger": {"open_days": 200}}')
-        f = _pdf(proj, "2026-06-01_folla.pdf")
-        _write(proj, ("2026-06-01", f"[Folla]({f}) #compromiso", "💶 -1,00 · 🆔 P01"))
+        _book(proj, INGRESO, _folla(when="2026-06-01"))
         assert not _find(proj, text="abierto hace")
 
     def test_documento_sin_movimiento_e_ignorados(self, proj):
         _pdf(proj, "2026-09-02_FollaPedimento_Tasa_Congreso_fdo.pdf")
         _pdf(proj, "2026-09-28_Invoice_escuela.pdf")
         _pdf(proj, "2026-09-01_INSTITUTO_cost_report.pdf")      # no económico
-        _write(proj, INGRESO)
+        _book(proj, INGRESO)
         assert len(_find(proj, WARNING, "documento económico sin movimiento")) == 2
         assert not _find(proj, text="INSTITUTO")
         (proj / IGNORE_FILE).write_text("# legítimos\n*Congreso*\n*Invoice*\n")
         assert not _find(proj, text="sin movimiento")
-
-    def test_signo_corregido_es_aviso(self, proj):
-        f = _pdf(proj, "2026-08-31_x.pdf")
-        _write(proj, ("2026-08-31", f"[A]({f}) #gasto", "💶 10,00"))
-        assert _find(proj, WARNING, "signo")
-        assert not _find(proj, ERROR)
 
 
 class TestIntegracion:
 
     def test_codigo_de_salida(self, proj, capsys):
         _pdf(proj, "2026-09-02_folla_suelta.pdf")
-        _write(proj, INGRESO)
+        _book(proj, INGRESO)
         assert run_ledger_check("proyx") == 0                # solo un aviso
         assert run_ledger_check("proyx", strict=True) == 1
-        _write(proj, ("2026-08-31", "Roto #gasto", "💶 -1,00 · 🔗 P09"))
+        _book(proj, INGRESO, _folla(num="0003"))
         assert run_ledger_check("proyx") == 1
         assert "1 error" in capsys.readouterr().out
 
     def test_doctor_solo_ve_errores(self, proj):
         from views.doctor.doctor import check_project
         _pdf(proj, "2026-09-02_folla_suelta.pdf")
-        _write(proj, ("2026-08-31", "Roto #gasto", "💶 -1,00 · 🔗 P09"),)
+        _book(proj, INGRESO, _folla(num="0003"))
         msgs = [i.msg for i in check_project(proj)]
-        assert [m for m in msgs if m.startswith("Ledger:")] == \
-            ["Ledger: 2026-08-31 Roto: 🔗 P09 no es ningún compromiso"]
+        ledger = [m for m in msgs if m.startswith("Ledger:")]
+        assert len(ledger) == 1 and "no correlativa" in ledger[0]
 
     def test_cli(self, proj, capsys):
         import orbit
-        _write(proj, INGRESO)
-        args = orbit._build_parser().parse_args(["ledger", "proyx", "--check"])
+        _book(proj, INGRESO)
+        args = orbit._build_parser().parse_args(["ledger", "proyx", "check"])
         assert orbit.cmd_ledger(args) == 0
         assert "Comprobación del ledger" in capsys.readouterr().out

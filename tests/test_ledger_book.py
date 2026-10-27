@@ -1,7 +1,7 @@
 """test_ledger_book.py — el libro de contabilidad propio (ADR-054).
 
 Cubre:
-  - init / is_book / convivencia con el logbook (read_movements despacha)
+  - init / is_book / read_movements (lee el libro)
   - add: numeración, rastro en el logbook, validaciones (tipo, categoría,
     validez, compromiso)
   - edit: nota automática, --force sobre confirmadas, --confirm/--unconfirm,
@@ -74,12 +74,6 @@ class TestInit:
     def test_no_dos_veces(self, book):
         with pytest.raises(BookError, match="ya tiene libro"):
             init_book(book, "X", date(2026, 1, 1), date(2027, 1, 1))
-
-    def test_no_si_el_logbook_tiene_movimientos(self, proj):
-        (proj / "logbook.md").write_text(
-            "# Logbook\n\n2026-09-01 💶 Fra #gasto\n  🏷️ X · 👤 Y · 💶 -10,00\n")
-        with pytest.raises(BookError, match="migr"):
-            init_book(proj, "X", date(2026, 1, 1), date(2027, 1, 1))
 
     def test_derivado_viejo_no_es_libro(self, proj):
         (proj / "ledger.md").write_text("*🚀 creado por `ledger`*\n\n# 💶 Ledger\n\n"
@@ -324,10 +318,14 @@ class TestCheck:
 
 # ── archive ──────────────────────────────────────────────────────────────────
 
-def test_archive_no_ofrece_arrastre_con_libro(book):
-    from core.archive import _carry_preview
+def test_archive_no_se_lleva_el_rastro(book):
+    from core.archive import _clean_logbook
     _add(book)
-    assert _carry_preview(book, date(2027, 1, 1))[0] == 0
+    log = book / "logbook.md"
+    log.write_text(log.read_text() + "2026-09-02 📝 Nota vieja #apunte\n")
+    assert _clean_logbook(book, date(2027, 1, 1)) == 1
+    text = log.read_text()
+    assert "Nota vieja" not in text and "· ledger 0001 #gasto" in text
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────────
@@ -357,8 +355,7 @@ class TestCLI:
         assert read_book(book).get("1").confirmed[1] == "U-9"
 
     def test_log_entry_rechazado(self, book, capsys):
-        assert self._run("log", "testproj", "Fra", "--entry", "gasto",
-                         "--amount", "10", "--payee", "Y") == 1
+        assert self._run("log", "testproj", "Fra", "--entry", "gasto") == 1
         assert "ledger testproj add" in capsys.readouterr().out
 
     def test_add_sin_libro(self, proj, capsys):
@@ -381,107 +378,6 @@ def test_interrogador_pregunta_lo_que_falta(book, monkeypatch):
     assert (args.mov_type, args.title, args.payee, args.amount, args.cat,
             args.commit, args.closes, args.op_id) == (
         "gasto", "Factura vuelo", "Axencia", "900", "viajes", "0001", True, "F-7")
-
-
-# ── migrate (F2) ─────────────────────────────────────────────────────────────
-
-OLD_LOG = """# Logbook — ⚙️testproj
-
-2026-08-11 💶 [Ingreso](./cloud/logs/dot.pdf) #ingreso
-  🏷️ 2010.X.64100 · 👤 Agencia · 💶 20.000,00
-
-2026-08-20 📝 Una nota cualquiera #apunte
-
-2026-08-31 💶 [Folla CONF](./cloud/logs/folla%20conf.pdf) #compromiso
-  🏷️ 2010.X.64100 · 👤 CONF · 💶 -550,00 · 🆔 P01
-
-2026-09-18 💶 [Vuelo](./cloud/logs/CM01.pdf) #compromiso
-  🏷️ 2010.X.64100 · 👤 VIAJES EJEMPLO · 💶 -1.250,00 · 🆔 CM01
-
-2026-09-18 📝 [Hoja pedido](./cloud/logs/CM01.pdf) #apunte
-
-2026-09-20 💶 Factura CONF #gasto
-  🏷️ 2010.X.64100 · 👤 CONF · 💶 -500,00 · 🔗 P01 · 🔒 cierra
-  📝 al cambio
-"""
-
-
-@pytest.fixture
-def old(proj):
-    (proj / "logbook.md").write_text(OLD_LOG)
-    logs = proj / "cloud" / "logs"
-    logs.mkdir(parents=True)
-    for name in ("dot.pdf", "folla conf.pdf", "CM01.pdf", "otro.pdf"):
-        (logs / name).write_bytes(b"%PDF")
-    (proj / "highlights.md").write_text("- 📎 [pedido](./cloud/logs/CM01.pdf) #referencia\n")
-    return proj
-
-
-class TestMigrate:
-
-    CATS = {"2": "congresos", "3": "viajes", "4": "congresos"}
-
-    def _plan(self, proj, **kw):
-        from core.ledger_book import plan_migration
-        kw.setdefault("cats", self.CATS)
-        return plan_migration(proj, date(2026, 8, 6), date(2029, 8, 5), **kw)
-
-    def test_plan(self, old):
-        plan = self._plan(old)
-        assert plan.errors == [] and plan.missing_cat == []
-        assert [(e.num, e.tag, e.op_id, e.commit) for e in plan.entries] == [
-            ("0001", "ingreso", None, None), ("0002", "compromiso", None, None),
-            ("0003", "compromiso", "CM01", None), ("0004", "gasto", None, "0002")]
-        assert sorted(s.name for s, _ in plan.moves) == ["CM01.pdf", "dot.pdf",
-                                                        "folla conf.pdf"]
-        assert {p.name: n for p, n in plan.rewrites.items()} == {
-            "logbook.md": 1, "highlights.md": 1}
-        assert (old / "logbook.md").read_text() == OLD_LOG     # no toca nada
-
-    def test_faltan_categorias_y_validez(self, old):
-        plan = self._plan(old, cats={})
-        assert plan.missing_cat == ["0002", "0003", "0004"]
-        plan = self._plan(old, cats=self.CATS, partida=None)
-        from core.ledger_book import plan_migration
-        late = plan_migration(old, date(2026, 9, 1), date(2029, 1, 1), cats=self.CATS)
-        assert any("fuera de la validez" in e for e in late.errors)
-
-    def test_apply(self, old):
-        from core.ledger_book import apply_migration
-        from views.ledger_check import check_ledger
-        apply_migration(self._plan(old))
-        b = read_book(old)
-        assert b.partida == "2010.X.64100" and len(b.entries) == 4
-        assert b.get("4").commit == "0002" and b.get("4").closes
-        assert b.get("4").notes == ["al cambio"]
-        assert b.get("2").link == "./cloud/ledger-logs/folla%20conf.pdf"
-        assert (old / "cloud" / "ledger-logs" / "CM01.pdf").exists()
-        assert not (old / "cloud" / "logs" / "CM01.pdf").exists()
-        assert (old / "cloud" / "logs" / "otro.pdf").exists()   # lo ajeno no se mueve
-        log = (old / "logbook.md").read_text()
-        assert "2026-09-20 💶 Factura CONF · ledger 0004 #gasto\n" in log
-        assert "2026-08-11 💶 Ingreso · ledger 0001 #ingreso" in log
-        assert "💶 -500" not in log and "🏷️" not in log
-        assert "[Hoja pedido](./cloud/ledger-logs/CM01.pdf)" in log
-        assert "Una nota cualquiera" in log
-        assert "./cloud/ledger-logs/CM01.pdf" in (old / "highlights.md").read_text()
-        from core.ledger import summarize
-        assert summarize(read_movements(old)[0]).available == D("18250.00")
-        errors = [f.msg for f in check_ledger(old, today=T) if f.level == "error"]
-        assert errors == []
-
-    def test_con_libro_no_migra(self, book):
-        assert any("ya tiene libro" in e for e in self._plan(book).errors)
-
-    def test_cli_dry_run(self, old, capsys):
-        import orbit
-        args = orbit._build_parser().parse_args(
-            ["ledger", "testproj", "migrate", "--from", "2026-08-06", "--to",
-             "2029-08-05", "--cats", "2=congresos,3=viajes,4=congresos", "--dry-run"])
-        assert orbit.cmd_ledger(args) == 0
-        out = capsys.readouterr().out
-        assert "0004" in out and "dry-run" in out
-        assert not is_book(old)
 
 
 # ── project.md y ls ledger ───────────────────────────────────────────────────

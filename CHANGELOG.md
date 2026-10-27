@@ -10,6 +10,15 @@ ver [DECISIONS.md](DECISIONS.md); para código retirado y pasos de revival ver
 
 ---
 
+### Unreleased — ledger: retirada de lo provisional y del ledger en el logbook
+
+- Fuera `ledger --check <ficheros USC>` y `ledger --export` (los hace
+  usc-ledger) y el extra `ledger` (reportlab, openpyxl).
+- Fuera el ledger en el logbook (ADR-048/053): `log --entry ledger|gasto…`
+  se rechaza (→ `ledger add`), fuera `ledger --close`, la consolidación
+  `#arrastre` de `archive` (que ahora conserva el rastro) y `ledger migrate`.
+  `--mark/--unmark` siguen como alias de `edit --confirm/--unconfirm`.
+
 ### Unreleased — folla con historia y facturas dentro (ADR-062)
 
 - `ledger <p> edit E PDF [--status aceptada --id CM…]`: el PDF pasa al título y

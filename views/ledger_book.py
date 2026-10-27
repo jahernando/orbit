@@ -549,9 +549,6 @@ def run_book_action(args) -> int:
                   f"{args.partida} · validez {vfrom} → {vto}")
             return 0
 
-        if action == "migrate":
-            return _run_migrate(project_dir, args, _day)
-
         if action == "fold":
             return _run_fold(project_dir, args)
 
@@ -672,97 +669,6 @@ def _run_fold(project_dir: Path, args) -> int:
     apply_fold(plan)
     write_ledger(project_dir, force=True)
     print(f"  {len(plan.entries)} entradas · ledger.json v{JSON_VERSION}")
-    return 0
-
-
-def _parse_cats(raw: Optional[str]) -> dict:
-    from core.ledger_book import BookError
-    out = {}
-    for item in filter(None, (x.strip() for x in (raw or "").split(","))):
-        num, sep, cat = item.partition("=")
-        if not sep or not num.strip() or not cat.strip():
-            raise BookError(f"--cats: «{item}» no es N=categoría")
-        out[num.strip()] = cat.strip()
-    return out
-
-
-def _print_plan(plan) -> None:
-    print(f"━━━ ledger migrate · {plan.project_dir.name} ━━━")
-    print(f"  🏷️  partida {plan.partida or '?'} · 📆 {plan.valid_from} → {plan.valid_to}")
-    for e in plan.entries:
-        extra = " · ".join(x for x in (
-            f"🗂️ {e.category}" if e.category else ("🗂️ ?" if e.tag != INCOME_TAG else None),
-            f"🆔 {e.op_id}" if e.op_id else None,
-            f"🔗 {e.commit}" if e.commit else None,
-            "🔒" if e.closes else None,
-            f"☑️ {e.confirmed[1]}" if e.confirmed else None) if x)
-        print(f"  {e.num}  {e.date}  {e.tag:<10} {format_amount(e.amount, plus=True):>12}  "
-              f"{e.title} · {e.payee}" + (f"  [{extra}]" if extra else ""))
-    print(f"  📦 {len(plan.moves)} justificante(s) cloud/logs/ → cloud/ledger-logs/")
-    for path, n in plan.rewrites.items():
-        print(f"  🔗 {n} enlace(s) reescritos en {path.relative_to(plan.project_dir)}")
-    print(f"  🗒️  {len(plan.entries)} entrada(s) del logbook → rastro "
-          f"«💶 título · ledger N #tipo»")
-    for w in plan.warnings:
-        print(f"  ⚠️  {w}")
-    for err in plan.errors:
-        print(f"  ❌ {err}")
-    if plan.missing_cat:
-        print(f"  ❓ sin categoría: {', '.join(plan.missing_cat)} (--cats N=cat,…)")
-
-
-def _run_migrate(project_dir: Path, args, _day) -> int:
-    """`orbit ledger <p> migrate --from D --to D [--partida X] [--cats …] [--dry-run]`."""
-    import sys
-
-    from core.ledger import _ask_line
-    from core.ledger_book import BookError, apply_migration, categories, plan_migration
-    from views.ledger import write_ledger
-
-    vfrom, vto = _day(args.valid_from, "--from"), _day(args.valid_to, "--to")
-    if not (vfrom and vto):
-        raise BookError("migrate necesita la validez: --from AAAA-MM-DD --to AAAA-MM-DD")
-    cats = _parse_cats(args.cats)
-    plan = plan_migration(project_dir, vfrom, vto, partida=args.partida, cats=cats,
-                          force=args.force)
-
-    if plan.missing_cat and not plan.errors and not args.dry_run and sys.stdin.isatty():
-        allowed = categories()
-        listing = "  ".join(f"[{i}] {c}" for i, c in enumerate(allowed, 1))
-        print(f"🗂️  Categorías: {listing}")
-        for e in plan.entries:
-            if e.num not in plan.missing_cat:
-                continue
-            for _ in range(3):
-                raw = _ask_line(f"{e.num} {e.tag} {format_amount(e.amount)} {e.title}")
-                if raw and raw.isdigit() and 1 <= int(raw) <= len(allowed):
-                    cats[e.num] = allowed[int(raw) - 1]
-                    break
-                if raw in allowed:
-                    cats[e.num] = raw
-                    break
-                print(f"     (1-{len(allowed)})")
-        plan = plan_migration(project_dir, vfrom, vto, partida=args.partida,
-                              cats=cats, force=args.force)
-
-    _print_plan(plan)
-    if plan.errors or plan.missing_cat:
-        print("  ✋ no se ha tocado nada")
-        return 1
-    if args.dry_run:
-        print("  (dry-run: no se ha tocado nada)")
-        return 0
-    if sys.stdin.isatty():
-        ans = _ask_line("¿Migrar? [s/N]")
-        if (ans or "").lower() not in ("s", "si", "sí", "y", "yes"):
-            print("  ✋ no se ha tocado nada")
-            return 1
-    path = apply_migration(plan)
-    write_ledger(project_dir, force=True)
-    cats_arg = ",".join(f"{e.num}={e.category}" for e in plan.entries if e.category)
-    print(f"✓ [{project_dir.name}] migrado: {path.name} es ahora la verdad "
-          f"({len(plan.entries)} movimientos) · categorías: {cats_arg}")
-    print(_available_line(project_dir))
     return 0
 
 

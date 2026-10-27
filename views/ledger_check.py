@@ -1,10 +1,10 @@
-"""views/ledger_check.py — comprobación del ledger (ADR-053).
+"""views/ledger_check.py — comprobación del libro (ADR-053/054).
 
-`orbit ledger <proyecto> --check` lee la verdad (el logbook y los ficheros de
-`cloud/logs/`) y devuelve hallazgos en dos niveles:
+`orbit ledger <proyecto> check` lee la verdad (`ledger.md`, el rastro del
+logbook y los ficheros de `cloud/`) y devuelve hallazgos en dos niveles:
 
-* **error** — el ledger no es fiable tal cual: un justificante enlazado que no
-  existe, un `🔗` a un compromiso que no existe, una referencia repetida, una
+* **error** — el libro no es fiable tal cual: cabecera incompleta, numeración
+  rota, un justificante enlazado que no existe, una referencia repetida, una
   entrada ilegible. Salen también en `orbit doctor`.
 * **aviso** — compromisos abiertos hace mucho y documentos económicos de
   `cloud/logs/` sin movimiento. No bloquean (salvo `--strict`) y **no** van al
@@ -29,7 +29,7 @@ from typing import List, Optional
 from urllib.parse import unquote
 
 from core.ledger import (
-    EXPENSE_TAG, OPEN, ORDER_TAG, Movement, build_operations, read_movements,
+    EXPENSE_TAG, OPEN, ORDER_TAG, Movement, build_operations,
 )
 
 ERROR, WARNING = "error", "aviso"
@@ -115,28 +115,6 @@ def _date_of_file(name: str) -> Optional[date]:
 
 
 # ── Comprobaciones ───────────────────────────────────────────────────────────
-
-def _check_entries(project_dir: Path, movements: List[Movement],
-                   problems: List[str]) -> List[Finding]:
-    out = []
-    for p in problems:
-        # El signo contradictorio ya se corrigió al leer: es un aviso.
-        out.append(Finding(WARNING if "el signo contradice" in p else ERROR, p))
-
-    seen = {}
-    for m in movements:
-        if m.link:
-            path = _resolve_link(project_dir, m.link)
-            if path is not None and not path.exists():
-                out.append(Finding(ERROR, f"el justificante no existe: {m.link}",
-                                   m.raw))
-        if m.tag == EXPENSE_TAG and m.op_id:
-            if m.op_id in seen:
-                out.append(Finding(ERROR, f"la referencia {m.op_id} está en dos gastos "
-                                   f"(también «{seen[m.op_id].concept}»)", m.raw))
-            seen.setdefault(m.op_id, m)
-    return out
-
 
 def _check_open_orders(operations, today: date, cfg: dict) -> List[Finding]:
     limit = today - timedelta(days=int(cfg["open_days"]))
@@ -254,17 +232,10 @@ def check_ledger(project_dir: Path, today: Optional[date] = None,
     today = today or date.today()
     cfg = cfg or load_config()
     book = read_book(project_dir)
-    if book is not None:
-        return sorted(_check_book(project_dir, book, today, cfg),
-                      key=lambda f: f.level != ERROR)
-    movements, read_problems = read_movements(project_dir)
-    if not movements and not read_problems:
+    if book is None:
         return []
-    operations, op_problems = build_operations(movements)
-    findings = (_check_entries(project_dir, movements, read_problems + op_problems)
-                + _check_open_orders(operations, today, cfg)
-                + _check_orphans(project_dir, movements, cfg))
-    return sorted(findings, key=lambda f: f.level != ERROR)
+    return sorted(_check_book(project_dir, book, today, cfg),
+                  key=lambda f: f.level != ERROR)
 
 
 def ledger_errors(project_dir: Path) -> List[Finding]:

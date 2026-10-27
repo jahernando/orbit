@@ -604,12 +604,9 @@ orbit search "algo" --append catedra:busqueda        # resultados de búsqueda �
 
 ### Ledger — la cuenta del proyecto
 
-#### Libro de contabilidad propio (ADR-054, en paralelo hasta migrar)
-
-Si el proyecto tiene **libro** (`ledger.md` con cabecera de partida y
-validez), **él es la verdad**; si no, sigue valiendo lo de más abajo (los
-movimientos en el logbook). En un proyecto con libro, `log --entry gasto…` se
-rechaza.
+El **libro** (`ledger.md`, con cabecera de partida y validez) es la verdad
+(ADR-054/062). El logbook solo lleva el rastro de cada movimiento: `log
+--entry gasto…` se rechaza.
 
 ```bash
 orbit ledger <p> init --partida X --from D --to D   # crea ledger.md (proyecto sin movimientos)
@@ -635,17 +632,7 @@ orbit ledger <p> edit ginebra factura.pdf           # cambia el justificante de 
 # idéntico; si no, se copia con sufijo _2. Si el justificante falla, el resto
 # de campos se aplica igual (y lo avisa).
 orbit ledger <p> check [--strict]
-orbit ledger <p> migrate --from D --to D [--partida X] [--cats 2=viajes,3=congresos…] \
-          [--dry-run] [--force]                     # logbook → libro (una vez por proyecto)
 ```
-
-**`migrate`** pasa los movimientos del logbook de ese proyecto al libro:
-numera por fecha, `🔗 P01` → `🔗 <nº>` (las referencias provisionales
-desaparecen), mueve los PDF de `cloud/logs/` a `cloud/ledger-logs/` y
-reescribe los enlaces que apuntaban a ellos en el resto del proyecto
-(logbook, highlights, notes…), y sustituye cada entrada del logbook por su
-rastro. En terminal pregunta la categoría que falte; sin terminal, `--cats`.
-Primero `--dry-run`. Deja undo de los markdown; los PDF movidos no.
 
 ```markdown
 - 💶 0006 [Vuelo Ginebra](./cloud/ledger-logs/2026-09-18_billete.pdf) #compromiso
@@ -707,102 +694,17 @@ Primero `--dry-run`. Deja undo de los markdown; los PDF movidos no.
   `--long`: la tabla completa (categoría, disponible acumulado, estado,
   🔗 compromiso). `ls ledger` solo lee.
 - **`project.md`** enlaza el libro en su pie (`[ledger] ([resumen])`): lo añade
-  `init`/`migrate`, y `orbit ledger <p>` en proyectos ya migrados.
-- `--mark N ID` / `--unmark N` / `--close N` siguen valiendo sobre un libro
-  (se traducen a `edit --confirm` / `--unconfirm` / `close`).
-
-#### Movimientos en el logbook (ADR-048/053, hasta migrar)
-
-Una cuenta por proyecto, con tres tipos de movimiento: **`#ingreso`** (entra
-dinero), **`#compromiso`** (lo reservas: una hoja de pedido, una reserva…) y
-**`#gasto`** (sale). Cada movimiento es una entrada de logbook; `ledger.md` y
-`ledger.json` son derivados. Sirve igual para una partida de la USC que para
-cuentas personales.
-
-```bash
-orbit log <proyecto> --entry ledger                  # en terminal: pregunta el tipo y lo demás
-orbit log <proyecto> "<concepto>" [<justificante>] --entry ingreso|compromiso|gasto \
-          --amount N --payee P [--id REF] [--compromiso REF [--cierra]] [--nota "…"] \
-          [--tag PARTIDA] [--date D]
-
-orbit ledger <proyecto>                          # regenera ledger.md y ledger.json + resumen
-orbit ledger <proyecto> --check [--strict]       # coherencia interna (no escribe)
-orbit ledger <proyecto> --close <REF>            # cierra a mano un compromiso
-orbit ledger <proyecto> --mark <clave> <REF_EXT> # conciliado (lo usa una herramienta externa)
-orbit ledger <proyecto> --unmark <clave>
-orbit ls ledger [proyecto]                       # solo imprime (no toca el disco)
-```
-
-- **Obligatorio:** beneficiario (en un ingreso, quién paga) e importe en €.
-- **Opcional:** justificante (PDF: se copia solo a `cloud/logs/` con fecha; si
-  ya está dentro del proyecto, solo se enlaza), referencia `--id` (nº de
-  autorización, de factura…), nota `--nota`.
-- Un **compromiso** lleva siempre referencia: si no la das, una provisional
-  (`P01`, `P02`…).
-
-**Asociar un gasto a un compromiso**: `--compromiso REF` (en terminal, `--entry
-ledger` → gasto **te lista los compromisos abiertos** con lo pendiente y eliges
-uno; Enter = ninguno). Un compromiso admite **varios gastos**. Sigue **abierto**
-—y lo no gastado sigue comprometido— hasta que:
-- lo gastado contra él llega a lo comprometido (se cierra solo), o
-- lo cierras: `--cierra` en el último gasto (en terminal te lo pregunta si el
-  gasto no lo cubre), o `orbit ledger <proyecto> --close REF` (anulado, o el
-  sobrante que ya no se va a gastar).
-
-```markdown
-2026-09-18 💶 [Reserva vuelo](./cloud/logs/2026-09-18_reserva.pdf) #compromiso
-  🏷️ viaje · 👤 Axencia Viaxes · 💶 -1.250,00 · 🆔 CM26XXXX0001
-
-2026-10-02 💶 [Factura vuelo](./cloud/logs/2026-10-02_factura.pdf) #gasto
-  🏷️ viaje · 👤 Axencia Viaxes · 💶 -1.200,00 · 🆔 F-4471 · 🔗 CM26XXXX0001 · 🔒 cierra
-  📝 al cambio del día
-```
-
-- **El signo lo pone la tag**: `--amount` sin signo; acepta `218,40` ·
-  `4.000,00` · `218.40`; más de 2 decimales se rechaza. `Decimal`, nunca float.
-- **Partida**: `--tag` solo en el primer movimiento; los demás la heredan.
-- **Al escribir se es estricto**: referencia repetida, `--compromiso` a uno que
-  no existe o ya está cerrado → no se escribe.
-- Dietas, factura, devolución…: en el concepto o la nota. Moneda extranjera:
-  el importe en €, el original en la nota.
-
-**`ledger.md`**: resumen (dotación · gastado · comprometido pendiente ·
-**disponible**) y la tabla de **movimientos** en orden, cada uno con
-**Gastado** y **Disponible** acumulados a esa fecha (disponible = ingresos −
-gastado − comprometido pendiente), su referencia, el compromiso que consume
-(🔒 si lo cierra), el estado de los compromisos (abierto / cerrado) y si está
-**conciliado**. Se regenera al anotar y en cada `save`.
-
-**`ledger.json`**, al lado, lo mismo para máquinas (una fila por movimiento con
-`key`, tipo, fecha, concepto, beneficiario, importe como texto decimal,
-referencia, compromiso, cierre, estado, nota, justificante y su ruta absoluta,
-y `conciliated`). Lo leen herramientas de fuera, como **`usc-ledger`** (la
-revisión con la contabilidad de la USC).
-
-**Conciliado** = la entrada lleva `☑️ <referencia externa>`. Lo pone una
-herramienta de conciliación (p. ej. `usc-ledger`, o una con el extracto del
-banco) llamando a `orbit ledger <proyecto> --mark <clave> <REF_EXT>` (la
-`clave` es el campo `key` de `ledger.json`). Si un compromiso tenía referencia
-provisional, pasa a ser la externa, también en el `🔗` de sus gastos. `--unmark`
-la quita.
-
-**Comprobación** (`--check`). No escribe nada.
-
-- ❌ **errores** (salen también en `orbit doctor`): justificante enlazado que
-  no existe · `🔗` a un compromiso que no existe · referencia repetida ·
-  entrada ilegible.
-- ⚠️ **avisos** (solo aquí): compromiso abierto más de 60 días · documento de
-  `cloud/logs/` con pinta económica que no enlaza nadie (los legítimos, en
-  `<proyecto>/.ledger-ignore`).
-- `--strict`: los avisos también dan error. Umbral y patrón en `orbit.json` →
-  `"ledger": {"open_days": 60, "doc_patterns": …}`.
-**Archivar un proyecto con movimientos**: `archive` borra las entradas
-anteriores al corte, así que antes pregunta si consolidar su saldo neto en una
-entrada `#arrastre` por partida (sí: el saldo no cambia; no: una `#arrastre`
-de importe 0 marca el corte y `ledger.md` avisa). `--force` consolida. **Un
-compromiso solo se archiva entero y cerrado**: si sigue abierto o alguno de sus
-gastos es posterior al corte, se quedan todos. El arrastre solo suma lo que
-mueve caja.
+  `init`, y `orbit ledger <p>` si faltaba.
+- `--mark N ID` / `--unmark N` = `edit --confirm` / `--unconfirm` (para la
+  herramienta externa de conciliación).
+- **Comprobación** (`check`, no escribe): ❌ errores (también en `orbit
+  doctor`) — cabecera incompleta, numeración rota, justificante que no existe,
+  referencia repetida, entrada ilegible; ⚠️ avisos — compromiso abierto más de
+  60 días, justificante sin entrada, documento de `cloud/logs/` con pinta
+  económica que no enlaza nadie (los legítimos, en `<proyecto>/.ledger-ignore`),
+  rastro que falta. `--strict`: los avisos también dan error. Umbral y patrón
+  en `orbit.json` → `"ledger": {"open_days": 60, "doc_patterns": …}`.
+- **`archive`** no se lleva el rastro del ledger del logbook.
 
 ---
 

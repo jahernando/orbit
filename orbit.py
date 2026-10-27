@@ -318,138 +318,31 @@ def cmd_log(args):
     if not project_dir:
         return 1
 
-    # Movimiento del ledger: la entrada de logbook ES la verdad contable, así
-    # que aquí se exigen importe y partida (core/ledger.py). En terminal, lo
-    # que falte se pregunta; en batch se aborta con el motivo.
-    from core.ledger import LEDGER_TAGS
-
-    body = partida = None
-    amount = None
-    op_id = order_ref = None
     message, ref, fecha = args.message, args.ref, args.date
     entry_tag = args.entry
     deliver = getattr(args, "deliver", False)
     as_link = getattr(args, "link", False)
-    local_link = None                      # PDF que ya está dentro del proyecto
-    if args.entry == "ledger" or args.entry in LEDGER_TAGS:
-        from core.ledger_book import is_book
-        if is_book(project_dir):
-            print(f"⚠️  {project_dir.name} lleva libro de contabilidad (ledger.md): "
-                  f"anota con → orbit ledger {args.project} add")
-            return 1
-        import sys as _sys
-        from core.ledger import (LABEL_KIND, ORDER_TAG, USER_LABELS, Cancelled,
-                                 ask_label, check_links, interrogate_commitment,
-                                 interrogate_movement, next_order_id,
-                                 prepare_movement, read_movements,
-                                 resolve_partida)
-        tty = _sys.stdin.isatty()
-        label = args.entry
-        if label == "ledger":
-            if not tty:
-                print("Error: sin terminal, indica qué es → --entry "
-                      + "|".join(USER_LABELS))
-                return 1
-            try:
-                label = ask_label()
-            except Cancelled:
-                print("⚠️  movimiento cancelado")
-                return 1
-        if label not in USER_LABELS:
-            print(f"⚠️  #{label} lo escribe solo `orbit archive`")
-            return 1
-        kind = LABEL_KIND[label]
-        entry_tag = label
-        amount_raw = getattr(args, "amount", None)
-        payee      = getattr(args, "payee", None)
-        partida    = getattr(args, "tag", None)
-        op_id      = getattr(args, "op_id", None)
-        order_ref  = getattr(args, "order_ref", None)
-        closes     = getattr(args, "closes", False)
-        note       = getattr(args, "note", None)
-        known, _ = read_movements(project_dir)
-        if tty and not (message and amount_raw and payee):
-            try:
-                (message, amount_raw, payee, partida, fecha,
-                 ref) = interrogate_movement(
-                    project_dir, label,
-                    concept=message, amount=amount_raw, payee=payee,
-                    partida=partida, fecha=fecha, ref=ref)
-                op_id, order_ref, closes, note = interrogate_commitment(
-                    known, kind, op_id=op_id, ref=order_ref,
-                    amount=amount_raw, closes=closes, note=note)
-            except Cancelled:
-                print("⚠️  movimiento cancelado")
-                return 1
-        if not message:
-            print("Error: falta el concepto → orbit log <proyecto> \"<concepto>\" "
-                  f"[<justificante>] --entry {label} --amount N --payee P")
-            return 1
-        if not payee:
-            print("Error: falta el beneficiario → --payee \"<nombre>\" "
-                  "(en un ingreso, quién lo paga)")
-            return 1
-        # El justificante es opcional; si lo hay, se guarda en el proyecto:
-        # se importa a cloud/logs/ con fecha, salvo que ya esté dentro.
-        if ref and "://" not in ref:
-            src = Path(ref).expanduser()
-            if not src.is_absolute() and (project_dir / ref).is_file():
-                src = project_dir / ref
-            if not src.is_file():
-                print(f"Error: no encuentro el justificante {ref}")
-                return 1
-            try:
-                local_link = "./" + str(src.resolve().relative_to(project_dir.resolve()))
-            except ValueError:
-                deliver, as_link = True, False
-        if kind == ORDER_TAG and not op_id:
-            op_id = next_order_id(known)       # se anuncia en el eco
-        try:
-            check_links(known, kind, op_id=op_id, ref=order_ref)
-            partida = resolve_partida(project_dir, partida)
-            body, amount = prepare_movement(
-                label, amount_raw, partida, payee, op_id=op_id,
-                ref=order_ref, closes=closes, note=note)
-        except ValueError as exc:
-            print(f"⚠️  {exc}")
-            return 1
-    elif not message:
+    # Los movimientos de dinero viven en el libro (ledger.md, ADR-054), no en
+    # el logbook: el logbook solo lleva su rastro, que escribe `ledger add`.
+    if entry_tag in ("ledger", "ingreso", "compromiso", "gasto", "arrastre"):
+        print(f"⚠️  los movimientos van al libro → orbit ledger {args.project} add "
+              f"(el logbook solo lleva su rastro)")
+        return 1
+    if not message:
         print("Error: falta el mensaje → orbit log <proyecto> \"mensaje\"")
         return 1
 
-    if local_link:
-        from core.log import add_entry
-        rc = add_entry(args.project, message, entry_tag, local_link, _d(fecha),
-                       project_dir=project_dir, continuations=body)
-    else:
-        rc = add_entry_with_ref(
-            project=args.project,
-            ref=ref,
-            message=message,
-            tipo=entry_tag,
-            fecha=_d(fecha),
-            deliver=deliver,
-            as_link=as_link,
-            no_date=getattr(args, "no_date", False),
-            project_dir=project_dir,
-            continuations=body,
-        )
-    if rc == 0 and amount is not None:
-        from core.ledger import currency_symbol, format_amount, read_movements, summarize
-        from views.ledger import write_ledger
-        write_ledger(project_dir)
-        movements, _ = read_movements(project_dir)
-        detalle = " · ".join(filter(None, [
-            f"{entry_tag.upper()} {format_amount(amount)} {currency_symbol()}",
-            f"🆔 {op_id}" if op_id else None,
-            (f"consume {order_ref}" + (" y lo cierra" if closes else ""))
-            if order_ref else None,
-            payee,
-            f"#{partida}",
-            f"disponible {format_amount(summarize(movements).available)} "
-            f"{currency_symbol()}",
-        ]))
-        print(f"  💶 {detalle}")
+    rc = add_entry_with_ref(
+        project=args.project,
+        ref=ref,
+        message=message,
+        tipo=entry_tag,
+        fecha=_d(fecha),
+        deliver=deliver,
+        as_link=as_link,
+        no_date=getattr(args, "no_date", False),
+        project_dir=project_dir,
+    )
     if rc == 0 and args.open:
         logbook = find_logbook_file(project_dir)
         if logbook:
@@ -468,27 +361,17 @@ def cmd_ledger(args):
             if getattr(args, name, None):
                 setattr(args, name, _d(getattr(args, name)))
         return run_book_action(args)
-    # Flags de ADR-053 sobre un libro: se traducen a sus verbos.
+    # --mark / --unmark: alias de edit --confirm / --unconfirm (los usa la
+    # herramienta externa de conciliación).
     project_dir = _find(args.project) if args.project else None
-    if project_dir and is_book(project_dir):
+    if project_dir and is_book(project_dir) and (getattr(args, "mark", None)
+                                                 or getattr(args, "unmark", None)):
         from views.ledger_book import run_book_action
-        if getattr(args, "close", None):
-            args.action, args.target = "close", args.close
-            return run_book_action(args)
-        if getattr(args, "mark", None):
-            args.action, args.target, args.confirm = "edit", args.mark[0], args.mark[1]
-            return run_book_action(args)
-        if getattr(args, "unmark", None):
-            args.action, args.target, args.unconfirm = "edit", args.unmark, True
-            return run_book_action(args)
-    if getattr(args, "close", None):
-        from views.ledger import run_ledger_close
-        return run_ledger_close(args.project, args.close)
-    if getattr(args, "mark", None) or getattr(args, "unmark", None):
-        from views.ledger import run_ledger_mark
         if args.mark:
-            return run_ledger_mark(args.project, args.mark[0], args.mark[1])
-        return run_ledger_mark(args.project, args.unmark, None)
+            args.action, args.target, args.confirm = "edit", args.mark[0], args.mark[1]
+        else:
+            args.action, args.target, args.unconfirm = "edit", args.unmark, True
+        return run_book_action(args)
     if getattr(args, "check", False):
         from views.ledger_check import run_ledger_check
         return run_ledger_check(args.project, strict=args.strict)
@@ -1922,22 +1805,6 @@ def _build_parser():
     log_p.add_argument("--no-date", action="store_true", dest="no_date",
                        help="Skip the YYYY-MM-DD_ prefix on the imported filename (non-md imports only).")
     log_p.add_argument("--date", default=None, help="Entry date YYYY-MM-DD (default: today)")
-    # Ledger (--entry ledger|ingreso|compromiso|gasto): la fecha es --date.
-    log_p.add_argument("--amount", default=None, metavar="N",
-                       help="Ledger: importe sin signo (lo pone la tag). Ej: 218,40")
-    log_p.add_argument("--id", dest="op_id", default=None, metavar="ID",
-                       help="Ledger: referencia (compromiso: defecto provisional P01…; "
-                            "gasto: nº de factura…)")
-    log_p.add_argument("--compromiso", dest="order_ref", default=None, metavar="REF",
-                       help="Ledger, #gasto: el compromiso que consume")
-    log_p.add_argument("--cierra", dest="closes", action="store_true",
-                       help="Ledger, #gasto con --compromiso: lo cierra aunque no esté cubierto")
-    log_p.add_argument("--nota", dest="note", default=None, metavar="TEXTO",
-                       help="Ledger: nota libre")
-    log_p.add_argument("--payee", default=None, metavar="P",
-                       help="Ledger: beneficiario, obligatorio (pagador si es ingreso)")
-    log_p.add_argument("--tag", default=None, metavar="PARTIDA",
-                       help="Ledger: partida del movimiento. Ej: viaje, fungible")
     log_p.add_argument("--open", nargs="?", const=True, default=None, metavar="EDITOR",
                        help="Open in editor (optionally specify editor name)")
 
@@ -2124,8 +1991,6 @@ def _build_parser():
                                "de una línea por entrada")
     ledger_p.add_argument("--strict", action="store_true",
                           help="Con --check: los avisos también dan código de error")
-    ledger_p.add_argument("--close", default=None, metavar="REF",
-                          help="Cierra a mano un compromiso (anulado, o el sobrante)")
     ledger_p.add_argument("--mark", nargs=2, default=None, metavar=("CLAVE", "REF_EXT"),
                           help="Marca una entrada como conciliada con una fuente externa "
                                "(☑️ REF_EXT). CLAVE = campo key de ledger.json")
@@ -2134,9 +1999,9 @@ def _build_parser():
     # Libro propio (ADR-054): ledger <proyecto> <acción> [N | PDF] [flags]
     ledger_p.add_argument("action", nargs="?", default=None,
                           choices=["init", "add", "edit", "close", "cancel", "check",
-                                   "migrate", "fold"],
+                                   "fold"],
                           help="Libro de contabilidad: init · add [PDF] · edit N · "
-                               "close N · cancel N · check · migrate · fold")
+                               "close N · cancel N · check · fold")
     ledger_p.add_argument("target", nargs="?", default=None,
                           help="add: justificante (PDF) · edit/close/cancel: nº de "
                                "entrada o trozo del título/beneficiario (sin él, se elige "
@@ -2178,10 +2043,8 @@ def _build_parser():
     ledger_p.add_argument("--unconfirm", action="store_true", help="edit: quita el ☑️")
     ledger_p.add_argument("--no-log", dest="no_log", action="store_true",
                           help="add: sin rastro en el logbook")
-    ledger_p.add_argument("--cats", default=None, metavar="N=CAT,…",
-                          help="migrate: categoría de cada entrada (p. ej. 2=congresos,3=viajes)")
     ledger_p.add_argument("--dry-run", dest="dry_run", action="store_true",
-                          help="migrate / fold / edit: enseña el plan sin tocar nada")
+                          help="fold / edit: enseña el plan sin tocar nada")
     ledger_p.add_argument("--force", action="store_true",
                           help="fecha fuera de validez, o corregir/anular una entrada confirmada")
 
