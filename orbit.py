@@ -1998,12 +1998,11 @@ def _build_parser():
                           help="Quita la marca de conciliada de una entrada")
     # Libro propio (ADR-054): ledger <proyecto> <acción> [N | PDF] [flags]
     ledger_p.add_argument("action", nargs="?", default=None,
-                          choices=["init", "add", "edit", "close", "cancel", "check",
-                                   "fold"],
+                          choices=["init", "add", "edit", "cancel", "check", "fold"],
                           help="Libro de contabilidad: init · add [PDF] · edit N · "
-                               "close N · cancel N · check · fold")
+                               "cancel N · check · fold")
     ledger_p.add_argument("target", nargs="?", default=None,
-                          help="add: justificante (PDF) · edit/close/cancel: nº de "
+                          help="add: justificante (PDF) · edit/cancel: nº de "
                                "entrada o trozo del título/beneficiario (sin él, se elige "
                                "de la lista)")
     ledger_p.add_argument("file", nargs="?", default=None,
@@ -2023,10 +2022,6 @@ def _build_parser():
     ledger_p.add_argument("--cat", default=None, help="add/edit: categoría (orbit.json)")
     ledger_p.add_argument("--id", dest="op_id", default=None,
                           help="add/edit: referencia del documento (factura, autorización…)")
-    ledger_p.add_argument("--commit", default=None, metavar="N",
-                          help="add (gasto): nº del compromiso que consume")
-    ledger_p.add_argument("--closes", action="store_true",
-                          help="add (gasto con --commit): cierra el compromiso")
     ledger_p.add_argument("--nota", default=None, help="add/edit: nota")
     ledger_p.add_argument("--doc", default=None,
                           help="edit: versión nueva de la folla/hoja (pasa al título; "

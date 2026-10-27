@@ -18,6 +18,9 @@ ver [DECISIONS.md](DECISIONS.md); para código retirado y pasos de revival ver
   se rechaza (→ `ledger add`), fuera `ledger --close`, la consolidación
   `#arrastre` de `archive` (que ahora conserva el rastro) y `ledger migrate`.
   `--mark/--unmark` siguen como alias de `edit --confirm/--unconfirm`.
+- Fuera los gastos `🔗` contra un compromiso (`add --commit/--closes`): la
+  factura va dentro de la folla (`edit --factura`). Fuera `ledger close`:
+  cerrar es `edit --status cerrada`.
 
 ### Unreleased — folla con historia y facturas dentro (ADR-062)
 

@@ -20,7 +20,7 @@ import pytest
 
 from core.ledger import read_movements
 from core.ledger_book import (
-    BookError, add_movement, cancel_movement, close_commitment, edit_movement,
+    BookError, add_movement, cancel_movement, edit_movement,
     init_book, is_book, parse_book, read_book,
 )
 
@@ -131,16 +131,14 @@ class TestAdd:
         with pytest.raises(BookError, match="sin signo"):
             _add(book, amount="-100")
 
-    def test_compromiso_y_gastos(self, book):
-        c = _add(book, tag="compromiso", title="Vuelo", amount="1000")
-        g = _add(book, title="Factura", amount="400", commit="1")
-        assert g.commit == c.num == "0001"
-        with pytest.raises(BookError, match="no es un compromiso"):
-            _add(book, commit=g.num)
-        _add(book, title="Factura 2", amount="100", commit="0001", closes=True)
-        with pytest.raises(BookError, match="ya está cerrado"):
-            _add(book, commit="0001")
+    def test_compromiso_y_facturas(self, book):
         from core.ledger import summarize
+        _add(book, tag="compromiso", title="Vuelo", amount="1000")
+        edit_movement(book, "1", invoice=True, amount="400", today=T)
+        edit_movement(book, "1", invoice=True, amount="100", today=T)
+        s = summarize(read_movements(book)[0])
+        assert s.committed == D("-500.00") and s.spent == D("-500.00")
+        edit_movement(book, "1", status="cerrada", today=T)       # libera el resto
         s = summarize(read_movements(book)[0])
         assert s.committed == D("0.00") and s.spent == D("-500.00")
 
@@ -229,12 +227,12 @@ class TestEdit:
 
 class TestCloseCancel:
 
-    def test_close(self, book):
+    def test_cerrar(self, book):
         _add(book, tag="compromiso", title="Vuelo", amount="1000")
-        e = close_commitment(book, "1", today=T)
-        assert e.closes and e.notes == ["2026-10-05 cerrado a mano"]
+        _b, e, _s = edit_movement(book, "1", status="cerrada", today=T)
+        assert e.closes and e.docs[-1].step == "cerrada"
         with pytest.raises(BookError, match="ya está cerrado"):
-            close_commitment(book, "1")
+            edit_movement(book, "1", status="cerrada")
 
     def test_cancel_deja_de_contar(self, book):
         _add(book)
@@ -244,12 +242,6 @@ class TestCloseCancel:
         assert [e.num for e in b.entries] == ["0001", "0002"]
         assert [m.num for m in read_movements(book)[0]] == ["0001"]
         assert b.next_num() == "0003"
-
-    def test_cancel_compromiso_con_gastos(self, book):
-        _add(book, tag="compromiso", title="Vuelo", amount="1000")
-        _add(book, commit="1")
-        with pytest.raises(BookError, match="tiene gastos"):
-            cancel_movement(book, "1")
 
     def test_cancel_confirmada(self, book):
         _add(book)
@@ -369,15 +361,13 @@ def test_interrogador_pregunta_lo_que_falta(book, monkeypatch):
     import builtins
     import orbit
     from views.ledger_book import interrogate_add
-    _add(book, tag="compromiso", title="Vuelo", amount="1000")
-    answers = iter(["3", "", "2026-09-10", "Factura vuelo", "Axencia", "900",
-                    "1", "1", "s", "F-7", ""])
+    answers = iter(["3", "", "2026-09-10", "Dietas Madrid", "Ana", "90",
+                    "1", "F-7", ""])
     monkeypatch.setattr(builtins, "input", lambda _p="": next(answers))
     args = orbit._build_parser().parse_args(["ledger", "testproj", "add"])
     interrogate_add(book, args)
     assert (args.mov_type, args.title, args.payee, args.amount, args.cat,
-            args.commit, args.closes, args.op_id) == (
-        "gasto", "Factura vuelo", "Axencia", "900", "viajes", "0001", True, "F-7")
+            args.op_id) == ("gasto", "Dietas Madrid", "Ana", "90", "viajes", "F-7")
 
 
 # ── project.md y ls ledger ───────────────────────────────────────────────────
@@ -476,12 +466,6 @@ class TestPick:
         assert self._run("edit", "dietas", "--amount", "1") == 0
         assert read_book(book).get("2").amount == D("-1.00")
 
-    def test_close_solo_compromisos_abiertos(self, book, capsys):
-        _add(book, tag="compromiso", title="Vuelo", amount="10")
-        _add(book, title="Vuelo factura")
-        assert self._run("close", "vuelo") == 0
-        assert read_book(book).get("1").closes
-
     def test_doc(self, book, tmp_path):
         _add(book, title="Factura vuelo")
         pdf = tmp_path / "definitiva.pdf"
@@ -536,19 +520,18 @@ class TestLineMarks:
              amount="1000", category=None)
         _add(book, tag="compromiso", title="Folla DI2026", amount="219.23",
              category="congresos", payee="Pablo")
-        _add(book, title="Factura DI2026", amount="219.23", category="congresos",
-             payee="Pablo", commit="2", closes=True)
+        edit_movement(book, "2", invoice=True, today=T)
+        edit_movement(book, "2", status="cerrada", today=T)
         _add(book, tag="compromiso", title="Abierto", amount="50",
              category="viajes")
         run_ls_ledger("testproj")
         rows = [l for l in capsys.readouterr().out.splitlines()
-                if l.startswith("  000") or l.startswith(" └")]
-        # El gasto sale debajo de su compromiso; el compromiso, entre
+                if l.startswith("  000") or l.startswith("     └")]
+        # La factura sale debajo de su compromiso; el compromiso, entre
         # paréntesis; el abierto dice lo pendiente.
         assert rows[1].startswith("  0002  2026-09-01  📄       (-219,23)  Folla")
         assert rows[1].endswith("Folla DI2026 · Pablo  🔒")
-        assert rows[2].startswith(" └0003  2026-09-01  💸        -219,23   Factura")
-        assert rows[2].endswith("Factura DI2026 · Pablo  🔒")       # sin 🔗: ya va anidado
+        assert rows[2].startswith("     └  2026-10-05  🧾        -219,23   factura")
         assert rows[3].endswith("Abierto · Ana  solicitada ⏳ pendiente 50,00")
         assert rows[0].endswith("Dotación · Agencia")
 
@@ -558,9 +541,9 @@ class TestLineMarks:
         _add(book, tag="compromiso", title="Pedido", amount="100",
              category="viajes")
         _add(book, title="Suelto")
-        _add(book, title="Factura", amount="60", commit="1")
+        edit_movement(book, "1", invoice=True, amount="60", today=T)
         lines = grouped_lines(read_book(book))
-        assert [l.split()[0] for l in lines] == ["0001", "└0003", "0002"]
+        assert [l.split()[0] for l in lines] == ["0001", "└", "0002"]
         assert "⏳ pendiente 40,00" in lines[0]
 
 

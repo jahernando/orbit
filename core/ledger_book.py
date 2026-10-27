@@ -634,22 +634,6 @@ def open_commitments(book: Book):
     return [op for op in ops if op.state == OPEN]
 
 
-def _check_commit(book: Book, tag: str, commit: Optional[str]) -> Optional[str]:
-    if not commit:
-        return None
-    if tag != EXPENSE_TAG:
-        raise BookError("solo un #gasto consume un compromiso (--commit)")
-    commit = normalize_num(commit)
-    target = book.get(commit)
-    if target is None or target.tag != ORDER_TAG:
-        raise BookError(f"la entrada {commit} no es un compromiso")
-    if not target.live:
-        raise BookError(f"el compromiso {commit} está anulado")
-    if commit not in {op.op_id for op in open_commitments(book)}:
-        raise BookError(f"el compromiso {commit} ya está cerrado")
-    return commit
-
-
 def import_doc(project_dir: Path, doc: Optional[str],
                dry_run: bool = False) -> Optional[str]:
     """Justificante → enlace. Dentro del proyecto se enlaza tal cual; fuera, se
@@ -732,7 +716,6 @@ def trail_nums(project_dir: Path) -> List[str]:
 def add_movement(project_dir: Path, *, tag: str, title: str, when: date,
                  payee: str, amount: str, category: Optional[str] = None,
                  doc: Optional[str] = None, op_id: Optional[str] = None,
-                 commit: Optional[str] = None, closes: bool = False,
                  note: Optional[str] = None, trail: bool = True,
                  force: bool = False) -> Entry:
     """Anota un movimiento al final del libro. Lanza `BookError`."""
@@ -748,14 +731,11 @@ def add_movement(project_dir: Path, *, tag: str, title: str, when: date,
     except ValueError as exc:
         raise BookError(str(exc))
     op_id = _check_op_id(book, tag, op_id)
-    commit = _check_commit(book, tag, commit)
-    if closes and not commit:
-        raise BookError("--closes solo va en un #gasto con --commit")
     link = import_doc(project_dir, doc)          # lo último: copia ficheros
 
     e = Entry(num=book.next_num(), tag=tag, title=title, date=when,
               amount=value, payee=payee, category=category, link=link,
-              op_id=op_id, commit=commit, closes=closes,
+              op_id=op_id,
               notes=[" ".join(note.split())] if note and note.strip() else [])
     _append_entry(book, e)
     if trail:
@@ -1001,23 +981,6 @@ def add_mail(project_dir: Path, num, *, when: str, subject: str, link: str,
     e.push(Mail(when, subject, link, keep))
     _replace_entry(book, e)
     return e, True
-
-
-def close_commitment(project_dir: Path, num, today: Optional[date] = None) -> Entry:
-    """Cierra a mano un compromiso (🔒): lo no gastado deja de estar comprometido."""
-    today = (today or date.today()).isoformat()
-    book = _require_book(project_dir)
-    e = book.get(num)
-    if e is None or e.tag != ORDER_TAG:
-        raise BookError(f"la entrada {normalize_num(num)} no es un compromiso")
-    if not e.live:
-        raise BookError(f"el compromiso {e.num} está anulado")
-    if e.num not in {op.op_id for op in open_commitments(book)}:
-        raise BookError(f"el compromiso {e.num} ya está cerrado")
-    e.closes = True
-    e.notes.append(f"{today} cerrado a mano")
-    _replace_entry(book, e)
-    return e
 
 
 def cancel_movement(project_dir: Path, num, force: bool = False,

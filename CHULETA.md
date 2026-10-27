@@ -612,7 +612,7 @@ El **libro** (`ledger.md`, con cabecera de partida y validez) es la verdad
 orbit ledger <p> init --partida X --from D --to D   # crea ledger.md (proyecto sin movimientos)
 orbit ledger <p> add ["Título"] [PDF]               # en terminal pregunta lo que falte
 orbit ledger <p> add [PDF] --type ingreso|compromiso|gasto --title … --payee … \
-          --amount N --cat C [--date D] [--id REF] [--commit N [--closes]] \
+          --amount N --cat C [--date D] [--id REF] \
           [--nota …] [--no-log] [--force]
 orbit ledger <p> edit E [PDF] [--title --payee --cat --doc --amount --date --id --nota] [--force] [--dry-run]
 orbit ledger <p> edit E --confirm ID [--amount …]   # ☑️ hoy · ID (herramienta externa)
@@ -622,7 +622,6 @@ orbit ledger <p> edit E factura.pdf --factura [--amount N --id F… --payee …]
 orbit ledger <p> edit E --status cerrada            # 🔒: lo pone usc-ledger cuando la USC la cierra
 orbit ledger <p> edit E --status aceptada           # un paso anterior reabre (quita el 🔒)
 orbit ledger <p> fold [--dry-run]                   # pasa el libro al modelo «factura dentro» (una vez)
-orbit ledger <p> close E                            # cierra un compromiso a mano (🔒)
 orbit ledger <p> cancel E [--force]                 # anula (🚫): se queda y no cuenta
 # E = nº de entrada o un trozo del título / beneficiario / referencia; sin E
 #     (o si coinciden varias) te enseña la lista y eliges. --title es el título NUEVO.
@@ -667,7 +666,7 @@ orbit ledger <p> check [--strict]
   B» → `📎`, anuladas fuera, **renumera** el libro y el rastro del logbook.
   No cierra nada (facturada ≠ cerrada). Primero `--dry-run`; avisa de notas que citan nº.
 - **Números** por orden de anotación: no se reutilizan, renumeran ni borran
-  (lo equivocado se **anula**; excepción: `fold`). `🔗` apunta al **nº** del compromiso.
+  (lo equivocado se **anula**; excepción: `fold`).
 - **Obligatorio**: tipo, fecha (dentro de la validez; `--force` si no),
   título, beneficiario, importe y, salvo en ingresos, **categoría** (lista
   cerrada en `orbit.json` → `ledger.categories`; por defecto viajes ·
@@ -683,16 +682,15 @@ orbit ledger <p> check [--strict]
 - **Derivados**: `ledger-summary.md` (validado ☑️ frente a vivo, por
   categoría, compromisos abiertos, movimientos con acumulados) y `ledger.json`
   v3 (clave = nº; `status`, `docs`, `invoices`). `ledger.md` no se regenera nunca.
-- **`ledger <p>` / `ls ledger [p]`** listan el libro con una línea por entrada
-  (nº, fecha, **tipo como icono** — 💰 ingreso · 📄 compromiso · 💸 gasto ·
-  🧾 factura, misma anchura —, importe alineado por las cifras, título · beneficiario y marcas: `🔒` cierra /
-  compromiso cerrado, `⏳ pendiente X` compromiso abierto, ☑️, 🚫; la misma que
-  `edit` sin nº). **Cada gasto que consume un compromiso sale debajo de él**
-  (`└ 0021 …`), y el compromiso lleva su importe entre paréntesis: es una
-  reserva, lo que cuenta es lo gastado. El **título enlaza el justificante** (⌘-clic en la terminal),
-  y debajo el resumen validado frente a vivo con el total por categoría.
-  `--long`: la tabla completa (categoría, disponible acumulado, estado,
-  🔗 compromiso). `ls ledger` solo lee.
+- **`ledger <p>` / `ls ledger [p]`** listan el libro con una línea por entrada:
+  nº, fecha, **tipo como icono** (💰 ingreso · 📄 compromiso · 💸 gasto ·
+  🧾 factura, misma anchura), importe alineado por las cifras, título ·
+  beneficiario y marcas (paso de la folla, `🔒`, `⏳ pendiente X`, ☑️, 🚫).
+  **Las facturas salen debajo de su folla** (`└ … 🧾`), y la folla lleva su
+  importe entre paréntesis: es una reserva, lo que cuenta es lo facturado. El
+  **título enlaza el justificante** (⌘-clic en la terminal), y debajo el
+  resumen validado frente a vivo con el total por categoría. `--long`: la
+  tabla completa (categoría, disponible acumulado, estado). `ls ledger` solo lee.
 - **`project.md`** enlaza el libro en su pie (`[ledger] ([resumen])`): lo añade
   `init`, y `orbit ledger <p>` si faltaba.
 - `--mark N ID` / `--unmark N` = `edit --confirm` / `--unconfirm` (para la

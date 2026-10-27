@@ -244,7 +244,7 @@ def interrogate_add(project_dir: Path, args) -> None:
     from datetime import date as _date
 
     from core.ledger import Cancelled, _ask_line, _ask_required, parse_amount
-    from core.ledger_book import categories, open_commitments, read_book
+    from core.ledger_book import categories
 
     print("━━━ ledger · add (Enter = saltar lo opcional) ━━━")
     options = {"1": INCOME_TAG, "2": ORDER_TAG, "3": EXPENSE_TAG}
@@ -280,34 +280,6 @@ def interrogate_add(project_dir: Path, args) -> None:
             raise ValueError(f"elige 1-{len(cats)}")
         raw = _ask_required(f"🗂️  Categoría {listing}", _cat)
         args.cat = cats[int(raw) - 1] if raw.isdigit() else raw
-    if args.mov_type == EXPENSE_TAG and not args.commit:
-        book = read_book(project_dir)
-        opens = open_commitments(book)
-        if opens:
-            print("     Compromisos abiertos (pendiente):")
-            for op in opens:
-                print(f"       {op.op_id}  {op.date.isoformat()}  "
-                      f"{format_amount(op.pending):>10}  {op.concept}")
-            valid = {op.op_id: op for op in opens}
-            for _ in range(3):
-                raw = _ask_line("🔗 Nº del compromiso que consume (Enter = ninguno)")
-                if not raw:
-                    break
-                num = raw.strip().zfill(4)
-                if num in valid:
-                    args.commit = num
-                    break
-                print(f"     ⚠️  {raw} no es un compromiso abierto")
-            if args.commit and not args.closes:
-                try:
-                    value = parse_amount(str(args.amount))
-                except ValueError:
-                    value = None
-                op = valid[args.commit]
-                if value is not None and value < op.pending:
-                    ans = _ask_line(f"   Quedan {format_amount(op.pending - value)} de "
-                                    f"{args.commit} sin gastar. ¿Lo cierra? [s/N]")
-                    args.closes = (ans or "").lower() in ("s", "si", "sí", "y", "yes")
     if not args.op_id:
         args.op_id = _ask_line("🆔 Referencia (nº de factura, autorización… "
                                "Enter = ninguna)") or None
@@ -428,11 +400,7 @@ def pick_entry(project_dir: Path, text: Optional[str], action: str) -> str:
     book = read_book(project_dir)
     if book is None:
         raise BookError(f"{project_dir.name} no tiene libro")
-    if action == "close":
-        opens = {op.op_id for op in open_commitments(book)}
-        pool = [e for e in book.entries if e.num in opens]
-        what = "compromisos abiertos"
-    elif action in ("cancel", "email"):
+    if action in ("cancel", "email"):
         pool, what = [e for e in book.entries if e.live], "entradas vivas"
     else:
         pool, what = list(book.entries), "entradas"
@@ -514,8 +482,8 @@ def run_book_action(args) -> int:
 
     from core.ledger import Cancelled
     from core.ledger_book import (
-        BookError, add_movement, cancel_movement, close_commitment,
-        edit_movement, init_book, read_book,
+        BookError, add_movement, cancel_movement, edit_movement, init_book,
+        read_book,
     )
     from core.log import find_project
     from views.ledger import write_ledger
@@ -570,8 +538,8 @@ def run_book_action(args) -> int:
                 project_dir, tag=args.mov_type, title=args.title,
                 when=_day(args.date, "--date") or _date.today(),
                 payee=args.payee, amount=args.amount, category=args.cat,
-                doc=args.target, op_id=args.op_id, commit=args.commit,
-                closes=args.closes, note=args.nota, trail=not args.no_log,
+                doc=args.target, op_id=args.op_id, note=args.nota,
+                trail=not args.no_log,
                 force=args.force)
             write_ledger(project_dir)
             print(f"✓ [{project_dir.name}] ledger {e.num} · {e.tag} "
@@ -616,14 +584,6 @@ def run_book_action(args) -> int:
                 what.append("nota añadida")
             print(f"✓ [{project_dir.name}] ledger {e.num} · " + " · ".join(what))
             _echo(e)
-            return 0
-
-        if action == "close":
-            e = close_commitment(project_dir, args.target)
-            write_ledger(project_dir)
-            print(f"✓ [{project_dir.name}] 🔒 compromiso {e.num} cerrado «{e.title}» · "
-                  f"lo no gastado deja de estar comprometido")
-            print(_available_line(project_dir))
             return 0
 
         if action == "cancel":
