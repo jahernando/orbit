@@ -796,13 +796,6 @@ la quita.
   `<proyecto>/.ledger-ignore`).
 - `--strict`: los avisos también dan error. Umbral y patrón en `orbit.json` →
   `"ledger": {"open_days": 60, "doc_patterns": …}`.
-- **Provisional, hasta que exista `usc-ledger`**: `--check <Execucion.pdf>
-  <obrigas.xls>` imprime una comparación con la USC por referencia. No escribe.
-
-**Export** (`--export <dir>`, provisional hasta `usc-ledger`): `ledger.pdf`,
-`ledger.xlsx` y `justificantes/` con solo lo enlazado. Necesita `pip install
-reportlab openpyxl` (extra `ledger`).
-
 **Archivar un proyecto con movimientos**: `archive` borra las entradas
 anteriores al corte, así que antes pregunta si consolidar su saldo neto en una
 entrada `#arrastre` por partida (sí: el saldo no cambia; no: una `#arrastre`

@@ -489,13 +489,9 @@ def cmd_ledger(args):
         if args.mark:
             return run_ledger_mark(args.project, args.mark[0], args.mark[1])
         return run_ledger_mark(args.project, args.unmark, None)
-    if getattr(args, "export", None):
-        from views.ledger_export import run_ledger_export
-        return run_ledger_export(args.project, args.export)
-    if getattr(args, "check", None) is not None:
+    if getattr(args, "check", False):
         from views.ledger_check import run_ledger_check
-        return run_ledger_check(args.project, strict=args.strict,
-                                files=args.check)
+        return run_ledger_check(args.project, strict=args.strict)
     from core.termlink import linkified
     from views.ledger import run_ledger
     with linkified("ledger"):
@@ -2121,10 +2117,8 @@ def _build_parser():
     ledger_p = subparsers.add_parser(
         "ledger", help="Regenera ledger.md del proyecto e imprime tabla + saldo")
     add_project_arg(ledger_p, help="Project name (partial match)")
-    ledger_p.add_argument("--check", nargs="*", default=None, metavar="FICHERO",
-                          help="Comprueba el ledger (errores, avisos, info). Con el PDF "
-                               "de ejecución y/o el excel de obrigas de la USC, además "
-                               "concilia y pone la columna USC en ledger.md")
+    ledger_p.add_argument("--check", action="store_true",
+                          help="Comprueba el ledger (errores, avisos, info); = ledger P check")
     ledger_p.add_argument("--long", action="store_true",
                           help="Tabla completa (categoría, disponible, estado) en vez "
                                "de una línea por entrada")
@@ -2137,9 +2131,6 @@ def _build_parser():
                                "(☑️ REF_EXT). CLAVE = campo key de ledger.json")
     ledger_p.add_argument("--unmark", default=None, metavar="CLAVE",
                           help="Quita la marca de conciliada de una entrada")
-    ledger_p.add_argument("--export", default=None, metavar="DIR",
-                          help="Genera ledger.pdf, ledger.xlsx y justificantes/ en DIR "
-                               "(no exporta si hay errores)")
     # Libro propio (ADR-054): ledger <proyecto> <acción> [N | PDF] [flags]
     ledger_p.add_argument("action", nargs="?", default=None,
                           choices=["init", "add", "edit", "close", "cancel", "check",

@@ -5,13 +5,13 @@
 
 * **error** — el ledger no es fiable tal cual: un justificante enlazado que no
   existe, un `🔗` a un compromiso que no existe, una referencia repetida, una
-  entrada ilegible. Bloquean el export y salen en `orbit doctor`.
+  entrada ilegible. Salen también en `orbit doctor`.
 * **aviso** — compromisos abiertos hace mucho y documentos económicos de
   `cloud/logs/` sin movimiento. No bloquean (salvo `--strict`) y **no** van al
   doctor: cualquier issue del doctor hace preguntar al `save`.
 
-Con ficheros de la USC (`--check <pdf> <xls>`), además concilia: ver
-:mod:`views.ledger_reconcile`.
+La revisión frente a la USC no vive aquí: es de la herramienta externa
+usc-ledger.
 
 Umbral y patrones en `orbit.json` → `ledger` (ver :data:`DEFAULTS`); los
 documentos legítimos que parecen económicos se ignoran listándolos en
@@ -268,34 +268,19 @@ def check_ledger(project_dir: Path, today: Optional[date] = None,
 
 
 def ledger_errors(project_dir: Path) -> List[Finding]:
-    """Solo los errores: lo que ve `orbit doctor` (y lo que bloquea el export)."""
+    """Solo los errores: lo que ve `orbit doctor`."""
     return [f for f in check_ledger(project_dir) if f.level == ERROR]
 
 
-def run_ledger_check(project: str, strict: bool = False,
-                     files: Optional[List[str]] = None) -> int:
-    """`orbit ledger <proyecto> --check [ficheros de la USC] [--strict]`.
-
-    Sin ficheros, la comprobación interna. Con ficheros (PDF de ejecución y/o
-    excel de obrigas), además concilia con la USC: los guarda en
-    `cloud/logs/` y regenera `ledger.md` con la columna USC. Código de salida
-    1 si hay errores (o, con `--strict`, avisos o marcas `!` / `!↑`).
-    """
+def run_ledger_check(project: str, strict: bool = False) -> int:
+    """`orbit ledger <proyecto> check [--strict]`: la comprobación interna.
+    Código de salida 1 si hay errores (o, con `--strict`, avisos). La
+    revisión frente a la USC es de usc-ledger."""
     from core.log import find_project
 
     project_dir = find_project(project)
     if not project_dir:
         return 1
-    usc_bad = 0
-    if files:
-        # Informe provisional en terminal, hasta que exista usc-ledger.
-        from views.ledger_reconcile import run_reconcile
-        result = run_reconcile(project_dir, project, files)
-        if result is None:
-            return 1
-        usc_bad = sum(len(r.only_usc) + sum(1 for p in r.pairs if p.note)
-                      for r in result.values())
-        print()
     findings = check_ledger(project_dir)
     n_err = sum(1 for f in findings if f.level == ERROR)
     n_warn = len(findings) - n_err
@@ -308,6 +293,6 @@ def run_ledger_check(project: str, strict: bool = False,
         print(f"  {'─' * 46}")
         print(f"  {n_err} error{'es' if n_err != 1 else ''} · "
               f"{n_warn} aviso{'s' if n_warn != 1 else ''}")
-    if n_err or (strict and (n_warn or usc_bad)):
+    if n_err or (strict and n_warn):
         return 1
     return 0
