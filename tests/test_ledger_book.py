@@ -416,7 +416,7 @@ class TestProjectLinkAndLs:
         out = capsys.readouterr().out
         lines = [l for l in out.splitlines() if l.startswith("  000")]
         assert len(lines) == 3
-        assert lines[0].startswith("  0001  2026-09-01  💰         +1.000,00   Dotación · Agencia")
+        assert lines[0].endswith("  0001  2026-09-01  💰         +1.000,00   Dotación")  # sin 👤
         # el estado va tras el icono de tipo, no al final
         assert "  💸 ☑️ " in lines[1] and "  💸 🚫 " in lines[2]
         assert "▶️ solicitada" in out and "☑️ verificada" in out    # leyenda
@@ -428,7 +428,7 @@ class TestProjectLinkAndLs:
         _add(book)
         e = read_book(book).entries[0]
         e.link = "./cloud/ledger-logs/x.pdf"
-        assert "[" + e.title + "](./cloud/ledger-logs/x.pdf) · " in entry_line(e, link=True)
+        assert entry_line(e, link=True).endswith("[" + e.title + "](./cloud/ledger-logs/x.pdf)")
         assert "](" not in entry_line(e)
 
 
@@ -529,14 +529,13 @@ class TestLineMarks:
         run_ls_ledger("testproj")
         rows = [l for l in capsys.readouterr().out.splitlines()
                 if l.startswith("  000") or l.startswith("     └")]
-        # La factura sale debajo de su compromiso; el compromiso, entre
+        # La factura no sale: su efecto es el 🔒; el compromiso, entre
         # paréntesis; el abierto dice lo pendiente.
-        assert rows[1].startswith("  0002  2026-09-01  📄 🔒       (-219,23)  Folla")
-        assert rows[1].endswith("Folla DI2026 · Pablo")
-        assert rows[2].startswith("     └  2026-10-05  🧾           -219,23   factura")
-        assert rows[3].startswith("  0003  2026-09-01  📄 ▶️")
-        assert rows[3].endswith("Abierto · Ana  ⏳ pendiente 50,00")
-        assert rows[0].endswith("Dotación · Agencia")
+        assert len(rows) == 3
+        assert rows[1] == "  0002  2026-09-01  📄 🔒       (-219,23)  Folla DI2026"
+        assert rows[2].startswith("  0003  2026-09-01  📄 ▶️")
+        assert rows[2].endswith("Abierto  ⏳ pendiente 50,00")
+        assert rows[0].endswith("Dotación")
 
     def test_picker_groups_too(self, book):
         from core.ledger_book import read_book
@@ -546,7 +545,7 @@ class TestLineMarks:
         _add(book, title="Suelto")
         edit_movement(book, "1", invoice=True, amount="60", today=T)
         lines = grouped_lines(read_book(book))
-        assert [l.split()[0] for l in lines] == ["0001", "└", "0002"]
+        assert [l.split()[0] for l in lines] == ["0001", "0002"]
         assert "⏳ pendiente 40,00" in lines[0]
 
 
@@ -811,22 +810,28 @@ class TestFold:
 
 class TestStatusIcon:
 
+    def _icon(self, book, num="1"):
+        from core.ledger_book import read_book
+        from views.ledger_book import closed_commitments, status_icon
+        b = read_book(book)
+        return status_icon(b.get(num), closed_commitments(b))
+
     def test_pasos_de_la_folla(self, book):
         from core.ledger_book import read_book
-        from views.ledger_book import status_icon
+        from views.ledger_book import entry_line
         _add(book, tag="compromiso", title="Folla", amount="100",
              category="viajes")
         _add(book, title="Gasto suelto")
-        b = read_book(book)
-        assert status_icon(b.get("1")) == "▶️"
-        assert status_icon(b.get("2")) == "  "              # gasto sin estado
+        assert self._icon(book) == "▶️"
+        assert self._icon(book, "2") == "  "                # gasto sin estado
         edit_movement(book, "1", status="aceptada", op_id="CM1", today=T)
-        assert status_icon(read_book(book).get("1")) == "🆔"
-        edit_movement(book, "1", invoice=True, amount="100", today=T)
-        assert status_icon(read_book(book).get("1")) == "🧾"
-        edit_movement(book, "1", status="cerrada", today=T)
-        assert status_icon(read_book(book).get("1")) == "🔒"
+        assert self._icon(book) == "🆔"
+        assert entry_line(read_book(book).get("1")).endswith("Folla  🆔 CM1")
+        edit_movement(book, "1", invoice=True, amount="60", today=T)
+        assert self._icon(book) == "🆔"                     # facturada a medias
+        edit_movement(book, "1", invoice=True, amount="40", today=T)
+        assert self._icon(book) == "🔒"                     # la factura cubre la folla
         edit_movement(book, "1", confirm="A1")
-        assert status_icon(read_book(book).get("1")) == "☑️"
+        assert self._icon(book) == "☑️"                     # contrastada con la USC
         cancel_movement(book, "1", force=True)
-        assert status_icon(read_book(book).get("1")) == "🚫"
+        assert self._icon(book) == "🚫"

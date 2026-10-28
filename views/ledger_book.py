@@ -21,7 +21,7 @@ from core.ledger import (
     EXPENSE_TAG, INCOME_TAG, OPEN, ORDER_TAG, build_operations,
     currency_symbol, format_amount, summarize,
 )
-from core.ledger_book import Book, categories
+from core.ledger_book import ACEPTADA, SOLICITADA, Book, categories
 
 SUMMARY_FILE = "ledger-summary.md"
 JSON_VERSION = 3
@@ -311,33 +311,33 @@ def closed_commitments(book: Book) -> set:
 
 #: icono por tipo (forma, no color): misma anchura en la terminal
 TYPE_ICONS = {INCOME_TAG: "💰", ORDER_TAG: "📄", EXPENSE_TAG: "💸"}
-INVOICE_ICON = "🧾"
-LEGEND = "💰 ingreso · 📄 compromiso (folla) · 💸 gasto · 🧾 factura"
+LEGEND = "💰 ingreso · 📄 compromiso (folla) · 💸 gasto"
 
 #: estado tras el icono de tipo, para leerlo de un vistazo (forma, no color).
-#: Precedencia: anulada > verificada > cerrada > facturada > aceptada > solicitada.
+#: Precedencia: anulada > verificada > cerrada > aceptada > solicitada.
 STATUS_ICONS = {"anulada": "🚫", "verificada": "☑️", "cerrada": "🔒",
-                "facturada": "🧾", "aceptada": "🆔", "solicitada": "▶️"}
-STATUS_LEGEND = ("▶️ solicitada · 🆔 aceptada · 🧾 facturada · 🔒 cerrada · "
-                 "☑️ verificada · 🚫 anulada")
+                "aceptada": "🆔", "solicitada": "▶️"}
+STATUS_LEGEND = ("▶️ solicitada · 🆔 aceptada · 🔒 cerrada (facturada) · "
+                 "☑️ verificada (USC) · 🚫 anulada")
 _NO_STATUS = "  "                   # hueco del ancho de un emoji
 
 
 def status_icon(e, closed: frozenset = frozenset()) -> str:
     """Icono de estado de la entrada (``_NO_STATUS`` si no tiene). Los gastos
-    e ingresos solo tienen 🚫/☑️; el compromiso, además, su paso de folla.
-    Un compromiso sin facturas gastado del todo por 🔗 (*closed*) cuenta
-    como cerrado; con facturas, solo el 🔒 de verdad (lo pone usc-ledger)."""
+    e ingresos solo tienen 🚫/☑️ (☑️ = contrastada con la USC por
+    usc-ledger); el compromiso, además, su paso de folla. Cerrada 🔒 = lo
+    comprometido ya está facturado o gastado (*closed*, de
+    ``closed_commitments``), o lleva el 🔒 escrito."""
     if not e.live:
         key = "anulada"
     elif e.confirmed:
         key = "verificada"
     elif e.tag != ORDER_TAG:
         key = None
-    elif e.closes or (e.num in closed and not e.invoices):
+    elif e.closes or e.num in closed:
         key = "cerrada"
     else:
-        key = e.status
+        key = ACEPTADA if e.op_id else SOLICITADA
     return STATUS_ICONS.get(key, _NO_STATUS)
 
 
@@ -349,9 +349,11 @@ def _amount_cell(text: str, reserve: bool = False) -> str:
 
 def entry_line(e, link: bool = False, closed: frozenset = frozenset(),
                pending: Optional[dict] = None, nested: bool = False) -> str:
-    """Una entrada en una línea: nº, fecha, tipo, importe, título ·
-    beneficiario y marcas (🔗 compromiso que consume, 🔒 cierra / cerrado,
-    ⏳ pendiente, ☑️, 🚫). Con *link*, el título enlaza el justificante.
+    """Una entrada en una línea: nº, fecha, tipo, estado, importe, título y
+    marcas (🆔 referencia, 🔗 compromiso que consume, 🔒 gasto que cierra,
+    ⏳ pendiente). Sin beneficiario ni facturas: eso está en `--long` y en
+    `ledger.md`. Con *link*, el título enlaza el justificante (la folla o las
+    dietas aceptadas: el último documento).
     *closed*: nº de los compromisos cerrados (``closed_commitments``);
     *pending*: ``{nº: lo que sigue comprometido}`` de los abiertos.
 
@@ -363,31 +365,22 @@ def entry_line(e, link: bool = False, closed: frozenset = frozenset(),
         reserve=pending is not None and e.tag == ORDER_TAG and e.amount is not None)
     title = f"[{e.title}]({e.link})" if link and e.link else e.title
     left = (pending or {}).get(e.num)
-    # el estado va en su columna (``status_icon``); aquí, lo que no es estado:
-    # el 🔒 de un gasto que cierra su compromiso y lo pendiente
-    marks = [m for m in (f"🔗 {e.commit}" if e.commit and not nested else "",
+    # el estado va en su columna (``status_icon``); aquí, lo que no es estado
+    marks = [m for m in (f"🆔 {e.op_id}" if e.op_id else "",
+                         f"🔗 {e.commit}" if e.commit and not nested else "",
                          "🔒" if e.closes and e.tag != ORDER_TAG else "",
                          f"⏳ pendiente {format_amount(left)}" if left else "") if m]
     lead = f" └{e.num}" if nested else f"  {e.num}"
     return (f"{lead}  {str(e.date or '?'):<10}  {TYPE_ICONS.get(e.tag, '❔')} "
-            f"{status_icon(e, closed)} {amount}  {title} · {e.payee or '?'}"
+            f"{status_icon(e, closed)} {amount}  {title}"
             + ("  " + " ".join(marks) if marks else ""))
-
-
-def invoice_line(inv, link: bool = False) -> str:
-    """Una factura (🧾) pintada bajo su compromiso."""
-    amount = _amount_cell(format_amount(inv.amount, plus=True)
-                          if inv.amount is not None else "?")
-    text = f"[{inv.text}]({inv.link})" if link and inv.link else inv.text
-    extra = [x for x in (inv.payee, f"🆔 {inv.op_id}" if inv.op_id else None) if x]
-    return (f"{'└':>6}  {inv.date:<10}  {INVOICE_ICON} {_NO_STATUS} {amount}  {text}"
-            + (" · " + " · ".join(extra) if extra else ""))
 
 
 def grouped_lines(book: Book, entries=None, link: bool = False) -> list:
     """Líneas de *entries* (todas por defecto) con cada gasto que consume un
-    compromiso **debajo de él**: el compromiso y sus facturas se leen como
-    una sola operación. El resto, por fecha."""
+    compromiso **debajo de él**: se leen como una sola operación. El resto,
+    por fecha. Las facturas 🧾 no salen: su efecto es el 🔒 / ⏳ del
+    compromiso."""
     from core.ledger_book import open_commitments
     entries = list(book.entries if entries is None else entries)
     closed = closed_commitments(book)
@@ -403,8 +396,6 @@ def grouped_lines(book: Book, entries=None, link: bool = False) -> list:
         if e.commit and e.commit in nums:
             continue                       # sale bajo su compromiso
         lines.append(entry_line(e, link=link, closed=closed, pending=pending))
-        for inv in e.invoices:
-            lines.append(invoice_line(inv, link=link))
         for c in sorted(children.get(e.num, []), key=key):
             lines.append(entry_line(c, link=link, closed=closed,
                                     pending=pending, nested=True))
