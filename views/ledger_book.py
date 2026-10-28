@@ -314,6 +314,32 @@ TYPE_ICONS = {INCOME_TAG: "💰", ORDER_TAG: "📄", EXPENSE_TAG: "💸"}
 INVOICE_ICON = "🧾"
 LEGEND = "💰 ingreso · 📄 compromiso (folla) · 💸 gasto · 🧾 factura"
 
+#: estado tras el icono de tipo, para leerlo de un vistazo (forma, no color).
+#: Precedencia: anulada > verificada > cerrada > facturada > aceptada > solicitada.
+STATUS_ICONS = {"anulada": "🚫", "verificada": "☑️", "cerrada": "🔒",
+                "facturada": "🧾", "aceptada": "🆔", "solicitada": "▶️"}
+STATUS_LEGEND = ("▶️ solicitada · 🆔 aceptada · 🧾 facturada · 🔒 cerrada · "
+                 "☑️ verificada · 🚫 anulada")
+_NO_STATUS = "  "                   # hueco del ancho de un emoji
+
+
+def status_icon(e, closed: frozenset = frozenset()) -> str:
+    """Icono de estado de la entrada (``_NO_STATUS`` si no tiene). Los gastos
+    e ingresos solo tienen 🚫/☑️; el compromiso, además, su paso de folla.
+    Un compromiso sin facturas gastado del todo por 🔗 (*closed*) cuenta
+    como cerrado; con facturas, solo el 🔒 de verdad (lo pone usc-ledger)."""
+    if not e.live:
+        key = "anulada"
+    elif e.confirmed:
+        key = "verificada"
+    elif e.tag != ORDER_TAG:
+        key = None
+    elif e.closes or (e.num in closed and not e.invoices):
+        key = "cerrada"
+    else:
+        key = e.status
+    return STATUS_ICONS.get(key, _NO_STATUS)
+
 
 def _amount_cell(text: str, reserve: bool = False) -> str:
     """Importe alineado por las cifras: la reserva va entre paréntesis y el
@@ -337,17 +363,14 @@ def entry_line(e, link: bool = False, closed: frozenset = frozenset(),
         reserve=pending is not None and e.tag == ORDER_TAG and e.amount is not None)
     title = f"[{e.title}]({e.link})" if link and e.link else e.title
     left = (pending or {}).get(e.num)
+    # el estado va en su columna (``status_icon``); aquí, lo que no es estado:
+    # el 🔒 de un gasto que cierra su compromiso y lo pendiente
     marks = [m for m in (f"🔗 {e.commit}" if e.commit and not nested else "",
-                         e.status if (e.tag == ORDER_TAG and e.live and not e.closes
-                                      and (e.invoices or e.num not in closed)) else "",
-                         # con facturas 🧾, solo el 🔒 de verdad (lo pone usc-ledger)
-                         "🔒" if e.closes or (e.num in closed and not e.invoices) else "",
-                         f"⏳ pendiente {format_amount(left)}" if left else "",
-                         "☑️" if e.confirmed else "",
-                         "🚫" if not e.live else "") if m]
+                         "🔒" if e.closes and e.tag != ORDER_TAG else "",
+                         f"⏳ pendiente {format_amount(left)}" if left else "") if m]
     lead = f" └{e.num}" if nested else f"  {e.num}"
     return (f"{lead}  {str(e.date or '?'):<10}  {TYPE_ICONS.get(e.tag, '❔')} "
-            f"{amount}  {title} · {e.payee or '?'}"
+            f"{status_icon(e, closed)} {amount}  {title} · {e.payee or '?'}"
             + ("  " + " ".join(marks) if marks else ""))
 
 
@@ -357,7 +380,7 @@ def invoice_line(inv, link: bool = False) -> str:
                           if inv.amount is not None else "?")
     text = f"[{inv.text}]({inv.link})" if link and inv.link else inv.text
     extra = [x for x in (inv.payee, f"🆔 {inv.op_id}" if inv.op_id else None) if x]
-    return (f"{'└':>6}  {inv.date:<10}  {INVOICE_ICON} {amount}  {text}"
+    return (f"{'└':>6}  {inv.date:<10}  {INVOICE_ICON} {_NO_STATUS} {amount}  {text}"
             + (" · " + " · ".join(extra) if extra else ""))
 
 
@@ -649,15 +672,18 @@ def print_book(project_dir: Path, book: Book, label: Optional[str] = None,
         print(f"  (sin movimientos) · anota con: orbit ledger {name} add")
     elif not long:
         print(f"  {LEGEND}")
+        print(f"  {STATUS_LEGEND}")
         for line in grouped_lines(book, link=True):
             print(line)
     else:
         rows = {r.mov.num: r for r in running_rows(movs, ops)}
+        closed = closed_commitments(book)
+        print(f"  {STATUS_LEGEND}")
         print(f"  {'Nº':<4}  {'Fecha':<10}  {'Tipo':<10}  {'Categoría':<13} "
-              f"{'Importe':>12}  {'Disponible':>12}  ☑️  Concepto · Beneficiario")
+              f"{'Importe':>12}  {'Disponible':>12}  Es  Concepto · Beneficiario")
         for e in sorted(book.entries, key=lambda x: (x.date or book.valid_from, x.num)):
             r = rows.get(e.num)
-            mark = "🚫" if not e.live else ("☑️" if e.confirmed else "· ")
+            mark = status_icon(e, closed)
             extra = [x for x in (f"🔗 {e.commit}" if e.commit else None,
                                  "🔒" if e.closes else None,
                                  r.state if r and r.state else None,

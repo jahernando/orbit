@@ -684,8 +684,10 @@ orbit ledger <p> check [--strict]
   v3 (clave = nº; `status`, `docs`, `invoices`). `ledger.md` no se regenera nunca.
 - **`ledger <p>` / `ls ledger [p]`** listan el libro con una línea por entrada:
   nº, fecha, **tipo como icono** (💰 ingreso · 📄 compromiso · 💸 gasto ·
-  🧾 factura, misma anchura), importe alineado por las cifras, título ·
-  beneficiario y marcas (paso de la folla, `🔒`, `⏳ pendiente X`, ☑️, 🚫).
+  🧾 factura, misma anchura), **estado como icono** justo detrás (▶️ solicitada ·
+  🆔 aceptada · 🧾 facturada · 🔒 cerrada · ☑️ verificada · 🚫 anulada; gastos e
+  ingresos solo ☑️/🚫), importe alineado por las cifras, título · beneficiario
+  y marcas (`🔗 N`, `🔒` del gasto que cierra, `⏳ pendiente X`).
   **Las facturas salen debajo de su folla** (`└ … 🧾`), y la folla lleva su
   importe entre paréntesis: es una reserva, lo que cuenta es lo facturado. El
   **título enlaza el justificante** (⌘-clic en la terminal), y debajo el

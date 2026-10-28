@@ -416,8 +416,10 @@ class TestProjectLinkAndLs:
         out = capsys.readouterr().out
         lines = [l for l in out.splitlines() if l.startswith("  000")]
         assert len(lines) == 3
-        assert lines[0].startswith("  0001  2026-09-01  💰      +1.000,00   Dotación · Agencia")
-        assert lines[1].endswith("☑️") and lines[2].endswith("🚫")
+        assert lines[0].startswith("  0001  2026-09-01  💰         +1.000,00   Dotación · Agencia")
+        # el estado va tras el icono de tipo, no al final
+        assert "  💸 ☑️ " in lines[1] and "  💸 🚫 " in lines[2]
+        assert "▶️ solicitada" in out and "☑️ verificada" in out    # leyenda
         assert "Categoría" not in out and "Disponible:" in out    # sin tabla, con resumen
 
     def test_ls_ledger_enlaza_el_justificante(self, book, capsys):
@@ -529,10 +531,11 @@ class TestLineMarks:
                 if l.startswith("  000") or l.startswith("     └")]
         # La factura sale debajo de su compromiso; el compromiso, entre
         # paréntesis; el abierto dice lo pendiente.
-        assert rows[1].startswith("  0002  2026-09-01  📄       (-219,23)  Folla")
-        assert rows[1].endswith("Folla DI2026 · Pablo  🔒")
-        assert rows[2].startswith("     └  2026-10-05  🧾        -219,23   factura")
-        assert rows[3].endswith("Abierto · Ana  solicitada ⏳ pendiente 50,00")
+        assert rows[1].startswith("  0002  2026-09-01  📄 🔒       (-219,23)  Folla")
+        assert rows[1].endswith("Folla DI2026 · Pablo")
+        assert rows[2].startswith("     └  2026-10-05  🧾           -219,23   factura")
+        assert rows[3].startswith("  0003  2026-09-01  📄 ▶️")
+        assert rows[3].endswith("Abierto · Ana  ⏳ pendiente 50,00")
         assert rows[0].endswith("Dotación · Agencia")
 
     def test_picker_groups_too(self, book):
@@ -804,3 +807,26 @@ class TestFold:
         assert "ledger 0003" not in log and "Error" not in log
         assert "Dietas · ledger 0002 #gasto" in log
         assert plan_fold(book, today=T).empty                      # idempotente
+
+
+class TestStatusIcon:
+
+    def test_pasos_de_la_folla(self, book):
+        from core.ledger_book import read_book
+        from views.ledger_book import status_icon
+        _add(book, tag="compromiso", title="Folla", amount="100",
+             category="viajes")
+        _add(book, title="Gasto suelto")
+        b = read_book(book)
+        assert status_icon(b.get("1")) == "▶️"
+        assert status_icon(b.get("2")) == "  "              # gasto sin estado
+        edit_movement(book, "1", status="aceptada", op_id="CM1", today=T)
+        assert status_icon(read_book(book).get("1")) == "🆔"
+        edit_movement(book, "1", invoice=True, amount="100", today=T)
+        assert status_icon(read_book(book).get("1")) == "🧾"
+        edit_movement(book, "1", status="cerrada", today=T)
+        assert status_icon(read_book(book).get("1")) == "🔒"
+        edit_movement(book, "1", confirm="A1")
+        assert status_icon(read_book(book).get("1")) == "☑️"
+        cancel_movement(book, "1", force=True)
+        assert status_icon(read_book(book).get("1")) == "🚫"

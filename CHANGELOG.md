@@ -12,6 +12,9 @@ ver [DECISIONS.md](DECISIONS.md); para código retirado y pasos de revival ver
 
 ### Unreleased — ledger: retirada de lo provisional y del ledger en el logbook
 
+- `ledger <p>` / `ls ledger`: **icono de estado tras el de tipo** (▶️ solicitada ·
+  🆔 aceptada · 🧾 facturada · 🔒 cerrada · ☑️ verificada · 🚫 anulada), con
+  leyenda; sale de las marcas del final. `--long` usa la misma columna.
 - Fuera `ledger --check <ficheros USC>` y `ledger --export` (los hace
   usc-ledger) y el extra `ledger` (reportlab, openpyxl).
 - Fuera el ledger en el logbook (ADR-048/053): `log --entry ledger|gasto…`
