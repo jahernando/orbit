@@ -207,6 +207,7 @@ _VERB_ENTITY_SWAP = {
     "create":   {"project", "note"},
     "status":   {"project"},
     "priority": {"project"},
+    "rename":   {"project"},
 }
 
 _NOTE_SUBCOMMANDS = {"create", "open", "list", "drop", "import"}
@@ -682,6 +683,10 @@ def cmd_project(args):
     elif sub == "drop":
         return run_project_drop(name=args.name,
                                 force=getattr(args, "force", False))
+    elif sub == "rename":
+        from core.project import run_project_rename
+        return run_project_rename(name=args.name, new_name=args.new_name,
+                                  dry_run=args.dry_run)
     elif sub == "priority":
         from core.project import run_project_priority
         return run_project_priority(name=args.name,
@@ -2509,6 +2514,13 @@ def _build_parser():
     prd_p.add_argument("name", help="Project name (partial match)")
     prd_p.add_argument("--force", action="store_true",
                        help="Skip confirmation prompt")
+
+    # project rename
+    prn_p = prj_sub.add_parser("rename", help="Rename a project and update what depends on its name")
+    prn_p.add_argument("name", help="Current project name (partial match)")
+    prn_p.add_argument("new_name", help="New name (without type emoji)")
+    prn_p.add_argument("--dry-run", action="store_true",
+                       help="Show what would change without changing anything")
 
     # project type
     prt_p = prj_sub.add_parser("type", help="Manage project types")

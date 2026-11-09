@@ -153,6 +153,7 @@ WORKSPACE_ONLY = {
     ("cloud", "imgs"):       "procesa imágenes de todo el workspace",
     ("project", "create"):   "crear proyectos es cosa del panel general",
     ("project", "drop"):     "borrar proyectos es cosa del panel general",
+    ("project", "rename"):   "renombrar mueve el directorio del proyecto fijado",
     ("project", "type"):     "los tipos son del workspace",
     ("ls", "projects"):      "listado de todo el workspace",
 }

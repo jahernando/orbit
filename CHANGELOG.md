@@ -10,6 +10,14 @@ ver [DECISIONS.md](DECISIONS.md); para código retirado y pasos de revival ver
 
 ---
 
+### Unreleased — `project rename`
+
+- `orbit project rename <name> <nuevo> [--dry-run]`: mueve el directorio
+  (`git mv`) y su carpeta en la nube; actualiza enlaces (también
+  percent-encoded), `[[wikilinks]]` con y sin emoji, symlinks, cabecera de
+  `project.md`, `families`, `.arxiv-state.json`, `.ics` y el historial del
+  panel. Bloqueado en el panel de proyecto. No hace commit.
+
 ### Unreleased — ledger: retirada de lo provisional y del ledger en el logbook
 
 - `ledger <p>` / `ls ledger`: **icono de estado tras el de tipo** (▶️ solicitada ·

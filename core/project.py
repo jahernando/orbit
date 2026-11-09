@@ -1,17 +1,19 @@
 import os
 import re
 import shutil
+import subprocess
 import sys
 import unicodedata
 from datetime import date
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote
 
 from core.log import find_logbook_file, find_proyecto_file, resolve_file
 from core.tasks import TYPE_MAP, PRIORITY_MAP, normalize
 from core.open import open_file
 
-from core.config import (ORBIT_HOME, TEMPLATES_DIR, get_type_label,
+from core.config import (ORBIT_HOME, PANEL_DIRNAME, TEMPLATES_DIR, get_type_label,
                          iter_project_dirs, type_dir_path, get_type_emojis)
 
 TYPE_LABEL = get_type_label()
@@ -545,6 +547,234 @@ def _find_new_project(name: str) -> Optional[Path]:
             return None
         return sorted_matches[int(raw) - 1]
     return matches[0]
+
+
+# ── project rename ────────────────────────────────────────────────────────────
+
+# Derivados (se regeneran con el nombre nuevo) o git: no se reescriben.
+_RENAME_SKIP_DIRS = {".git", ".cache", PANEL_DIRNAME}
+# Registro de lo que se tecleó en su día: es historia, no referencias.
+_RENAME_SKIP_ROOT_FILES = {"history.md", "cmd.md"}
+
+
+def _rename_subber(old_dir: str, old_key: str, new_dir: str, new_key: str):
+    """``sub(text) → (text, n)``: cambia las referencias exactas al proyecto.
+
+    Solo el nombre con emoji (también percent-encoded) o ``[[nombre]]`` sin
+    emoji: la palabra suelta en un texto no es una referencia.
+    """
+    table = {old_dir: new_dir, quote(old_dir): quote(new_dir), old_key: new_key}
+    pattern = re.compile(
+        rf"(?:{re.escape(old_dir)}|{re.escape(quote(old_dir))})(?![\w-])"
+        rf"|(?<=\[\[){re.escape(old_key)}(?=[\]|#])")
+    return lambda text: pattern.subn(lambda m: table[m.group(0)], text)
+
+
+def _rename_scan(project_dir: Path, old_key: str, new_key: str, sub,
+                 cloud_src: Optional[Path]) -> tuple:
+    """``(edits, links)`` a aplicar: ``[(fichero, n, texto)]``, ``[(link, destino)]``."""
+    from core import config as _config
+    home = _config.ORBIT_HOME
+    index = project_dir / "project.md"
+    edits, links = [], []
+
+    def scan_links(root: Path, names: list) -> None:
+        for n in names:
+            p = root / n
+            if p.is_symlink():
+                target, count = sub(os.readlink(p))
+                if count:
+                    links.append((p, target))
+
+    for root, dirs, files in os.walk(home):
+        rootp = Path(root)
+        dirs[:] = [d for d in dirs if d not in _RENAME_SKIP_DIRS]
+        scan_links(rootp, dirs + files)
+        for n in files:
+            p = rootp / n
+            if (p.is_symlink() or p.suffix not in (".md", ".json")
+                    or (rootp == home and n in _RENAME_SKIP_ROOT_FILES)):
+                continue
+            try:
+                text = p.read_bytes().decode("utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            new_text, count = sub(text)
+            if p == index:  # cabecera sin emoji
+                new_text, n_head = re.subn(
+                    rf"^# {re.escape(old_key)}[ \t]*$", f"# {new_key}",
+                    new_text, count=1, flags=re.MULTILINE)
+                count += n_head
+            if count:
+                edits.append((p, count, new_text))
+
+    if cloud_src is not None:
+        for root, dirs, files in os.walk(cloud_src):
+            scan_links(Path(root), dirs + files)
+    return edits, links
+
+
+def _rename_in_families(config: dict, old_key: str, new_key: str) -> list:
+    """Cambia el proyecto en ``families.*.projects``; devuelve las familias tocadas."""
+    touched = []
+    for fam_name, fam in (config.get("families") or {}).items():
+        projects = fam.get("projects") if isinstance(fam, dict) else None
+        if isinstance(projects, list) and old_key in projects:
+            fam["projects"] = [new_key if p == old_key else p for p in projects]
+            touched.append(fam_name)
+    return touched
+
+
+def _move_project_dir(src: Path, dst: Path) -> str:
+    """``git mv`` si se puede (conserva historial); si no, rename. Devuelve cuál."""
+    try:
+        done = subprocess.run(["git", "mv", str(src), str(dst)], cwd=src.parent,
+                              capture_output=True).returncode == 0
+    except OSError:
+        done = False
+    if done:
+        return "git mv"
+    src.rename(dst)
+    return "mv"
+
+
+def run_project_rename(name: str, new_name: str, dry_run: bool = False) -> int:
+    """Renombra un proyecto y todo lo que depende de su nombre.
+
+    Mueve el directorio y su carpeta en la nube, y actualiza enlaces, wikilinks,
+    symlinks, familias, los ``.ics`` y el historial del panel. No hace commit:
+    de eso (y de regenerar los derivados) se encarga ``orbit save``.
+    """
+    from core import config as _config
+    from core.config import _load_orbit_json, _save_orbit_json
+    from core.deliver import _find_cloud_root, _project_cloud_dir
+    from core.log import _LEGACY_SUFFIXES, _legacy_path
+
+    project_dir = _find_new_project(name)
+    if project_dir is None:
+        return 1
+
+    old_dir = project_dir.name
+    old_key = _strip_type_emoji(old_dir)
+    emoji = old_dir[:len(old_dir) - len(old_key)]
+    new_key = _strip_type_emoji(new_name.strip()).lower()
+    new_dir = f"{emoji}{new_key}"
+
+    if not new_key or new_key.startswith(".") or re.search(r"[\s/\\]", new_key):
+        print(f"Error: nombre '{new_name}' no válido "
+              "(sin espacios ni barras, y sin empezar por punto).")
+        return 1
+    if new_key == old_key.lower():
+        print(f"Error: el proyecto ya se llama '{old_key}'.")
+        return 1
+    target_dir = project_dir.with_name(new_dir)
+    if target_dir.exists():
+        print(f"Error: ya existe el proyecto en {target_dir}")
+        return 1
+    if any(_legacy_path(project_dir, kind).exists() for kind in _LEGACY_SUFFIXES):
+        print(f"Error: {old_dir} aún usa ficheros <nombre>-<tipo>.md; "
+              "renombrarlo los dejaría sin encontrar. Migra antes a nombres genéricos.")
+        return 1
+
+    cloud_src = cloud_dst = None
+    ics_moves = []
+    cloud_root = _find_cloud_root()
+    if cloud_root:
+        src = _project_cloud_dir(project_dir, cloud_root)
+        dst = _project_cloud_dir(target_dir, cloud_root)
+        if src and dst and src.is_dir():
+            if dst.exists():
+                print(f"Error: ya existe en la nube {dst}")
+                return 1
+            cloud_src, cloud_dst = src, dst
+        ics_dirs = [cloud_root / "calendar" / "projects"]
+    else:
+        ics_dirs = []
+    ics_dirs.append(_config.ORBIT_HOME / ".cache" / "ics" / "projects")
+    for d in ics_dirs:
+        if (d / f"{old_dir}.ics").exists() and not (d / f"{new_dir}.ics").exists():
+            ics_moves.append((d / f"{old_dir}.ics", d / f"{new_dir}.ics"))
+
+    sub = _rename_subber(old_dir, old_key, new_dir, new_key)
+    edits, links = _rename_scan(project_dir, old_key, new_key, sub, cloud_src)
+
+    config = _load_orbit_json()
+    families = _rename_in_families(config, old_key, new_key)
+
+    history_src = Path.home() / f".orbit_history-{old_key}"
+    history_dst = Path.home() / f".orbit_history-{new_key}"
+    move_history = history_src.exists() and not history_dst.exists()
+
+    # ── Plan: se enseña siempre, también al aplicar ──
+    home = _config.ORBIT_HOME
+    print(f"\n{'Plan' if dry_run else 'Renombrando'}: {old_dir} → {new_dir}  "
+          f"({project_dir.parent.name})")
+    if cloud_src:
+        print(f"  ☁️  nube: {cloud_src} → {cloud_dst.name}")
+    if edits:
+        total = sum(n for _, n, _ in edits)
+        print(f"  📝 {total} referencia(s) en {len(edits)} fichero(s):")
+        for path, count, _ in edits:
+            print(f"       {path.relative_to(home)} ({count})")
+    if links:
+        print(f"  🔗 {len(links)} symlink(s) reapuntado(s)")
+    if families:
+        print(f"  👥 familia(s) en orbit.json: {', '.join(families)}")
+    if ics_moves:
+        print(f"  📅 {len(ics_moves)} .ics renombrado(s) "
+              "(si tienes suscrito el del proyecto, suscribe el nuevo)")
+    if move_history:
+        print(f"  ⌨️  historial del panel: {history_dst.name}")
+    similar = [d.name for d in iter_project_dirs()
+               if d != project_dir and (new_key in _strip_type_emoji(d.name).lower()
+                                        or _strip_type_emoji(d.name).lower() in new_key)]
+    if similar:
+        print(f"  ⚠️  Nombre parecido a: {', '.join(similar)}. "
+              "La búsqueda parcial te pedirá elegir.")
+
+    if dry_run:
+        print("\nDry-run: no se ha cambiado nada.\n")
+        return 0
+
+    # ── Aplicar: primero lo que puede fallar, con vuelta atrás ──
+    def relocate(p: Path) -> Path:
+        for src, dst in ((project_dir, target_dir), (cloud_src, cloud_dst)):
+            if src is not None and src in p.parents:
+                return dst / p.relative_to(src)
+        return p
+
+    try:
+        if cloud_src:
+            shutil.move(str(cloud_src), str(cloud_dst))
+    except OSError as e:
+        print(f"Error: no se pudo mover la carpeta de la nube ({e}). No se ha cambiado nada.")
+        return 1
+    try:
+        method = _move_project_dir(project_dir, target_dir)
+    except OSError as e:
+        if cloud_src:
+            shutil.move(str(cloud_dst), str(cloud_src))
+        print(f"Error: no se pudo mover el proyecto ({e}). No se ha cambiado nada.")
+        return 1
+
+    for path, _, text in edits:
+        relocate(path).write_bytes(text.encode("utf-8"))
+    for link, link_target in links:
+        link = relocate(link)
+        link.unlink()
+        link.symlink_to(link_target)
+    if families:  # después de los edits: orbit.json puede estar entre ellos
+        config = _load_orbit_json()
+        _rename_in_families(config, old_key, new_key)
+        _save_orbit_json(config)
+    for src, dst in ics_moves:
+        src.rename(dst)
+    if move_history:
+        history_src.rename(history_dst)
+
+    print(f"\n✓ Proyecto renombrado ({method}): {old_dir} → {new_dir}")
+    print("  Falta `orbit save`: comprueba, hace commit y regenera los derivados.\n")
+    return 0
 
 
 # ── project link ──────────────────────────────────────────────────────────────

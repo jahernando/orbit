@@ -35,7 +35,7 @@ organize                            # triaje de todo lo pendiente del proyecto
 - **Nombrar otro proyecto es un error**, no un cambio de destino. Si el texto
   empieza por el nombre exacto de otro proyecto, entrecomíllalo.
 - **Comandos de workspace bloqueados**: `dash`, `panel`, `cal`,
-  `focus`, `ring`, `mail`, `setup`, `cloud sync|imgs`, `project create|drop|type`,
+  `focus`, `ring`, `mail`, `setup`, `cloud sync|imgs`, `project create|drop|rename|type`,
   `ls projects` → para ésos, el panel general. `save`/`commit` sí funcionan.
 - **Modo ligero**: no pasa el doctor del workspace, no levanta daemons ni
   ofrece save al arrancar. De eso se encarga el panel general, que es el dueño
@@ -81,6 +81,7 @@ orbit project status   <name> [--set STATUS]
 orbit project priority <name> alta|media|baja
 orbit project edit     <name> [--editor E]
 orbit project drop     <name> [--force]
+orbit project rename   <name> <nuevo> [--dry-run]
 orbit project type                          # lista tipos configurados
 orbit project type add <name> <emoji>       # añade tipo
 orbit project type drop <name>              # elimina tipo
@@ -88,6 +89,7 @@ orbit project type drop <name>              # elimina tipo
 
 - `create` genera la estructura completa: `project.md`, `logbook.md`, `highlights.md`, `agenda.md`, `notes/`
 - `drop` pide confirmación interactiva (defecto **No**); `--force` la omite
+- `rename` mueve el directorio (`git mv`) y su carpeta en la nube, y actualiza enlaces, `[[wikilinks]]`, symlinks, familias, `.ics` y el historial del panel. No cambia el tipo ni la palabra suelta en un texto, y no toca `history.md`/`cmd.md`. No hace commit: después, `orbit save`. Con `--dry-run` enseña el plan sin cambiar nada. Se rechaza en proyectos con ficheros legacy `<nombre>-<tipo>.md`
 - tipos configurables en `orbit.json` (ver `project type`)
 
 ---
