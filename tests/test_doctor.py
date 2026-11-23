@@ -104,6 +104,18 @@ class TestCheckLogbook:
         assert len(issues) == 1
         assert "Fecha mal formada" in issues[0].msg
 
+    def test_window_starting_mid_entry_backs_up_to_header(self, doctor_env):
+        # Window cut falls on an indented body line → must not be flagged.
+        path = doctor_env["proj"] / "testproj-logbook.md"
+        path.write_text(
+            "2026-10-27 📝 Entrada con cuerpo #apunte\n"
+            "  👤 alguien\n"
+            "  💶 [ledger 0014](./ledger.md)\n"
+            "  🆔 `abc`\n"
+        )
+        issues = _check_logbook("💻testproj", path, max_lines=2)
+        assert issues == []
+
     def test_blank_and_header_lines_skipped(self, doctor_env):
         path = doctor_env["proj"] / "testproj-logbook.md"
         today = date.today().isoformat()

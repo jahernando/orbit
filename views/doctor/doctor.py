@@ -270,6 +270,10 @@ def _check_logbook(project_name: str, path: Path,
 
     # Only check last N lines for performance
     start = max(0, len(lines) - max_lines)
+    # The window may begin mid-entry: back up to the entry's dated header so
+    # its indented body lines are not misread as orphan/malformed lines.
+    while start > 0 and lines[start].startswith(("  ", "\t", "​")):
+        start -= 1
     last_was_entry = False
     in_comment = False
 
