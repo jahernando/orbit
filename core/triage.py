@@ -832,6 +832,11 @@ def parse_fup_batch(raw: str, n_rows: int, today: date):
     """
     groups, pending, rest = [], [], []
     for tok in raw.split():
+        if rest and pending and _is_index_token(tok) and _answer_complete(rest, today):
+            # «1-3 fam 5 clean»: el número cierra la respuesta ya completa
+            # y abre un grupo nuevo (antes se colaba como descripción).
+            groups.append((pending, " ".join(rest)))
+            pending, rest = [], []
         if rest:
             rest.append(tok)
         elif _INDEX.match(tok):
@@ -867,8 +872,26 @@ def parse_fup_batch(raw: str, n_rows: int, today: date):
     return groups
 
 
+def _is_index_token(tok: str) -> bool:
+    return bool(_INDEX.match(tok) or _RANGE.match(tok) or _PAIR.match(tok))
+
+
+def _answer_complete(words: list, today: date) -> bool:
+    """¿*words* ya es una respuesta válida por sí sola? (``fam``, ``clean``,
+    ``plan [fecha]``, ``viernes``…). Así ``en 3 días`` no se corta en el 3."""
+    head, rest = words[0].lower(), " ".join(words[1:])
+    if head in ("fam", "clean", "none"):
+        return True
+    if head == "plan":
+        return not rest or _looks_iso(_parse_date(rest))
+    return parse_fup_input(" ".join(words), today) is not None
+
+
 def _check_fup_answer(answer: str, today: date) -> Optional[str]:
-    if answer.split()[0].lower() in _KEYWORDS:
+    word, _, rest = answer.strip().partition(" ")
+    if word.lower() in ("clean", "none") and rest.strip():
+        return f"«{word}» no lleva nada detrás: sobra {rest.strip()!r}"
+    if word.lower() in _KEYWORDS:
         return None
     parsed = parse_fup_input(answer, today)
     if parsed is None:

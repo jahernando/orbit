@@ -10,6 +10,17 @@ ver [DECISIONS.md](DECISIONS.md); para código retirado y pasos de revival ver
 
 ---
 
+### Unreleased — triaje: lotes con varios grupos + vencidas por familia
+
+- `day fup` / `day @fam`: un lote admite varios grupos en una línea
+  (`1-5 fam 7 clean 9 none`). Antes, todo lo que seguía a la primera
+  respuesta se guardaba como descripción del ⏩ (`⏩ 2026-11-04 2 3 clean 8
+  none 11 monday`). `clean` / `none` con texto detrás → error, no se aplica.
+- Secretario `agenda.md` (con familias): las ⚠️ vencidas salen de la tabla
+  de Hoy y van al callout de su familia junto a los ⏩ (vencidas primero, sin
+  tope). Una familia con solo vencidas ya tiene callout. Títulos
+  `💧 hk · ⚠️1 ⏩2`; sección `### ⏩ Por triar · ⚠️N vencidas · ⏩M`.
+
 ### Unreleased — `project rename`
 
 - `orbit project rename <name> <nuevo> [--dry-run]`: mueve el directorio

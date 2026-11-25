@@ -439,8 +439,9 @@ def _today_block(today_items, overdue, followups_today=(), crono=None,
     no salían por otra vía se añaden al final. Si todo está vacío, devuelve
     un texto placeholder.
 
-    *fup_groups* (``_fup_groups``, con familias en ``orbit.json``): los ⏩
-    salen de la tabla y van debajo, en un callout por familia (ADR-059).
+    *fup_groups* (``_fup_groups``, con familias en ``orbit.json``): las ⚠️
+    vencidas y los ⏩ salen de la tabla y van debajo, en un callout por
+    familia (ADR-059); las vencidas primero, sin tope.
     """
     crono = crono or {}
     if not today_items and not overdue and not followups_today and not crono:
@@ -450,24 +451,25 @@ def _today_block(today_items, overdue, followups_today=(), crono=None,
     rows = [TABLE_HEADER]
     rows.extend(_render_items_table(today_items, crono, shown, today))
 
-    overflow = max(len(overdue) - OVERDUE_CAP, 0)
-    for project_dir, t in overdue[:OVERDUE_CAP]:
-        rows.append(_render_overdue_row(project_dir, t, crono, shown, today))
-    if overflow:
-        rows.append(f"|  | ⚠️ |  |  |  | *…y {overflow} más vencidas* |  |")
-
     grouped = []
     if fup_groups is None:
+        overflow = max(len(overdue) - OVERDUE_CAP, 0)
+        for project_dir, t in overdue[:OVERDUE_CAP]:
+            rows.append(_render_overdue_row(project_dir, t, crono, shown, today))
+        if overflow:
+            rows.append(f"|  | ⚠️ |  |  |  | *…y {overflow} más vencidas* |  |")
         for project_dir, kind, item, fup in followups_today:
             rows.append(_render_followup_row(project_dir, kind, item, fup,
                                              crono, shown, today))
     else:
         from views.secretary.families import callout
-        for title, open_, fups in fup_groups:
-            body = [TABLE_HEADER] + [
-                _render_followup_row(project_dir, kind, item, fup,
-                                     crono, shown, today)
-                for project_dir, kind, item, fup in fups]
+        for title, open_, ovs, fups in fup_groups:
+            body = [TABLE_HEADER]
+            body += [_render_overdue_row(project_dir, t, crono, shown, today)
+                     for project_dir, t in ovs]
+            body += [_render_followup_row(project_dir, kind, item, fup,
+                                          crono, shown, today)
+                     for project_dir, kind, item, fup in fups]
             grouped.extend(callout(title, body, open_))
             grouped.append("")
 
@@ -480,26 +482,33 @@ def _today_block(today_items, overdue, followups_today=(), crono=None,
     if grouped:
         if rows:
             rows.append("")
-        rows.append(f"### ⏩ Por triar ({len(followups_today)})")
+        counts = [f"⚠️{len(overdue)} vencidas" if overdue else "",
+                  f"⏩{len(followups_today)}" if followups_today else ""]
+        rows.append("### ⏩ Por triar · " + " · ".join(c for c in counts if c))
         rows.append("")
         rows.extend(grouped[:-1])
     return rows or ["*Sin citas para hoy.*"]
 
 
-def _fup_groups(followups_today, allf, today) -> list:
-    """``[(título, abierto, fups)]``: los ⏩ de hoy por familia; primero las
-    familias de hoy (abiertas), luego las demás y «sin familia» (plegadas)."""
+def _fup_groups(followups_today, allf, today, overdue=()) -> list:
+    """``[(título, abierto, vencidas, fups)]``: las ⚠️ vencidas y los ⏩ de
+    hoy por familia; primero las familias de hoy (abiertas), luego las demás
+    y «sin familia» (plegadas). Título: ``💧 [hk](…) · ⚠️1 ⏩2``."""
     from core.families import group_order
     from views.secretary.families import family_link
     member = {str(p): f.name for f, dirs, _ in allf for p in dirs}
     groups = []
     for fam in group_order(today, [f for f, _, _ in allf]):
         name = fam.name if fam else None
+        ovs = [r for r in overdue if member.get(str(r[0])) == name]
         fups = [r for r in followups_today if member.get(str(r[0])) == name]
-        if not fups:
+        if not ovs and not fups:
             continue
-        title = f"{family_link(fam)} · {len(fups)}" if fam else f"Sin familia · {len(fups)}"
-        groups.append((title, bool(fam and fam.is_day(today)), fups))
+        marks = " ".join(m for m in (f"⚠️{len(ovs)}" if ovs else "",
+                                     f"⏩{len(fups)}" if fups else "") if m)
+        head = family_link(fam) if fam else "Sin familia"
+        groups.append((f"{head} · {marks}", bool(fam and fam.is_day(today)),
+                       ovs, fups))
     return groups
 
 
@@ -701,7 +710,8 @@ def generate(out_path: Path, allf=None) -> None:
     lines.extend(_today_block(
         today_items, overdue, followups_today,
         crono=_collect_crono_steps(today), today=today,
-        fup_groups=_fup_groups(followups_today, allf, today) if allf else None))
+        fup_groups=(_fup_groups(followups_today, allf, today, overdue)
+                    if allf else None)))
     lines.append("")
 
     next_blocks = _next_days_block(today, by_day, followups_by_day)

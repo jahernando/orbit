@@ -1040,6 +1040,7 @@ Eliges un número y una acción (mismo menú que `organize`):
   | `3 5 none` | sin fecha ni ⏩ (tareas e hitos sin crono, no recurrentes) |
   | `7 clean` | quita los ⏩ vencidos (la cita no se toca) |
 | `3 plan` · `3 5 plan mañana` | planificar: la tarea / hito recibe esa fecha (sin fecha = hoy) y sus ⏩ vencidos se borran; no vale en eventos, recurrentes ni con crono |
+  | `1-5 fam 7 clean 9 none` | varios grupos en una línea: un número tras una respuesta completa abre grupo nuevo (`en 3 días` no se corta). Por eso la descripción de un lote no puede llevar números sueltos; `clean` / `none` no llevan nada detrás |
 
   **La fecha mueve lo que hace aflorar la cita** (ADR-060): si sale por
   fecha vencida (⚠️), cambia **su fecha** y se borran sus ⏩ vencidos; si sale

@@ -191,12 +191,27 @@ class TestAgenda:
         assert "> 👥 Familias: 🔵 [next](families/next.md) ⏩1" in md
         assert "🟣 [hk](families/hk.md) ⏩2" in md
         assert "> Hoy es día de 🟣 [hk](families/hk.md): ⏩2" in md
-        assert "### ⏩ Por triar (4)" in md
-        i_hk = md.index("> [!note]+ 🟣 [hk](families/hk.md) · 2")
-        i_next = md.index("> [!note]- 🔵 [next](families/next.md) · 1")
-        i_none = md.index("> [!note]- Sin familia · 1")
+        assert "### ⏩ Por triar · ⏩4" in md
+        i_hk = md.index("> [!note]+ 🟣 [hk](families/hk.md) · ⏩2")
+        i_next = md.index("> [!note]- 🔵 [next](families/next.md) · ⏩1")
+        i_none = md.index("> [!note]- Sin familia · ⏩1")
         assert i_hk < i_next < i_none
         assert "> | ☐ | ⏩ |  |  |  | hk uno |" in md       # filas dentro del callout
+
+    def test_overdue_grouped_by_family(self, ws, tmp_path):
+        # Una familia sin ⏩ pero con una vencida también tiene su callout.
+        _seed(ws["next-a"], tasks=[{"desc": "next vieja", "status": "pending",
+                                    "date": _d(-5)}])
+        _seed(ws["hk-a"], tasks=[_fup("hk uno"),
+                                 {"desc": "hk vieja", "status": "pending",
+                                  "date": _d(-3)}])
+        md = self._agenda(tmp_path)
+        assert "### ⏩ Por triar · ⚠️2 vencidas · ⏩1" in md
+        assert "> [!note]+ 🟣 [hk](families/hk.md) · ⚠️1 ⏩1" in md
+        assert "> [!note]- 🔵 [next](families/next.md) · ⚠️1" in md
+        hk = md.index("> [!note]+ 🟣 [hk]")
+        assert hk < md.index("> | ☐ | ⚠️ |  |  |  | hk vieja") < md.index("> | ☐ | ⏩ |  |  |  | hk uno")
+        assert "\n| ☐ | ⚠️ |" not in md                  # ya no en la tabla de Hoy
 
     def test_without_families_unchanged(self, ws, tmp_path):
         (tmp_path / "orbit.json").write_text(json.dumps(
@@ -313,6 +328,23 @@ class TestBatchGrammar:
         assert T.parse_fup_batch("2 4-5 clean", 5, TODAY) == [([2, 4, 5], "clean")]
         assert "al revés" in T.parse_fup_batch("3-1 fam", 5, TODAY)
         assert "no hay cita 6" in T.parse_fup_batch("4-6 fam", 5, TODAY)
+
+    def test_several_groups_in_one_line(self):
+        # Antes «fam 2 3 clean …» se guardaba como descripción del ⏩.
+        from core import triage as T
+        assert T.parse_fup_batch("1 4-5 fam 2 3 clean", 5, TODAY) == [
+            ([1, 4, 5], "fam"), ([2, 3], "clean")]
+        assert T.parse_fup_batch("1 none 2 viernes 3 plan", 5, TODAY) == [
+            ([1], "none"), ([2], "viernes"), ([3], "plan")]
+
+    def test_number_inside_a_date_does_not_split(self):
+        from core import triage as T
+        assert T.parse_fup_batch("1 en 3 dias", 5, TODAY) == [([1], "en 3 dias")]
+
+    def test_keyword_with_trailing_text_is_an_error(self):
+        from core import triage as T
+        assert "sobra" in T.parse_fup_batch("1 clean ya", 5, TODAY)
+        assert "sobra" in T.parse_fup_batch("1 none luego", 5, TODAY)
 
     def test_iso_date_is_not_a_range(self):
         from core import triage as T
