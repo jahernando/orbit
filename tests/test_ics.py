@@ -355,13 +355,19 @@ class TestWriteWorkspace:
 # ── diff_workspace (preview) ────────────────────────────────────────────────
 
 class TestDiffWorkspace:
+    # Relative to today: fixed dates eventually fall out of the ±WINDOW_DAYS
+    # export window and the tasks vanish from the .ics.
+    D_BASE  = (date.today() + timedelta(days=5)).isoformat()
+    D_ADDED = (date.today() + timedelta(days=10)).isoformat()
+    D_MOVED = (date.today() + timedelta(days=20)).isoformat()
+
     def _setup_baseline(self, orbit_env, monkeypatch):
         """Write a workspace .ics baseline and return paths."""
         agenda = orbit_env["proj_dir"] / "agenda.md"
         agenda.write_text(
             "# Agenda\n\n"
             "## ✅ Tareas\n"
-            "- [ ] T (2026-05-15) [orbit:abc12345]\n\n"
+            f"- [ ] T ({self.D_BASE}) [orbit:abc12345]\n\n"
         )
         monkeypatch.setattr("views.cal.ics._calendar_app_running", lambda: False)
         cloud = orbit_env["tmp"] / "cloud"
@@ -383,7 +389,7 @@ class TestDiffWorkspace:
         agenda, _ = self._setup_baseline(orbit_env, monkeypatch)
         # Append a new task.
         agenda.write_text(agenda.read_text() +
-                          "- [ ] T2 (2026-05-20) [orbit:deadbeef]\n")
+                          f"- [ ] T2 ({self.D_ADDED}) [orbit:deadbeef]\n")
         d = ics.diff_workspace()
         files = list(d.keys())
         assert any("agenda.ics" in f for f in files)
@@ -401,7 +407,7 @@ class TestDiffWorkspace:
         agenda.write_text(
             "# Agenda\n\n"
             "## ✅ Tareas\n"
-            "- [ ] T (2026-06-01) [orbit:abc12345]\n\n"
+            f"- [ ] T ({self.D_MOVED}) [orbit:abc12345]\n\n"
         )
         d = ics.diff_workspace()
         any_changed = False
