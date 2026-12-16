@@ -389,6 +389,21 @@ class TestRunCommit:
         assert rc == 0
         assert "Sin cambios" in capsys.readouterr().out
 
+    def test_only_untracked_is_no_changes(self, monkeypatch, capsys):
+        """Untracked files declined by the user don't trigger a failing commit."""
+        from core.commit import run_commit
+        committed = []
+        monkeypatch.setattr("core.commit._git_add_all_tracked", lambda: True)
+        monkeypatch.setattr("core.commit._prompt_untracked", lambda: None)
+        monkeypatch.setattr("core.commit._git_status",
+                            lambda: [("??", "workspace.md"), ("??", "📊panel/")])
+        monkeypatch.setattr("core.commit._git_commit",
+                            lambda m: committed.append(m) or 1)
+        rc = run_commit()
+        assert rc == 0
+        assert committed == []
+        assert "Sin cambios" in capsys.readouterr().out
+
     def test_shows_changed_files(self, tmp_path, monkeypatch, capsys):
         from core.commit import run_commit
         monkeypatch.setattr("core.commit._git_add_all_tracked", lambda: True)

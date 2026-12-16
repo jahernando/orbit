@@ -329,7 +329,9 @@ def run_commit(message: Optional[str] = None,
     _git_add_all_tracked()
     _prompt_untracked()
 
-    status = _git_status()
+    # Untracked files the user declined (or ignored) are not part of the
+    # save: with only those, `git commit` would fail with "nothing to commit".
+    status = [(c, p) for c, p in _git_status() if c != "??"]
     if not status:
         print("Sin cambios para save.")
         return 0
