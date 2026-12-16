@@ -1516,14 +1516,21 @@ def cmd_claude(args):
 
 
 def cmd_arxiv(args):
-    """Feed de arXiv: init / fetch / triage. Ver core/arxiv.py."""
-    from core.arxiv import run_init, run_fetch, run_triage
+    """Feed de arXiv: init / fetch / triage / daily / install. Ver core/arxiv.py."""
+    from core.arxiv import (run_init, run_fetch, run_triage, run_daily,
+                            run_install, run_uninstall)
     action  = getattr(args, "action", None)
     project = getattr(args, "project", None)
     if action == "init":
         return run_init(project)
     if action == "triage":
-        return run_triage(project, purge=getattr(args, "purge", False))
+        return run_triage(project)
+    if action == "daily":
+        return run_daily()
+    if action == "install":
+        return run_install()
+    if action == "uninstall":
+        return run_uninstall()
     if action in ("fetch", None):
         return run_fetch(project,
                          since=getattr(args, "since", None),
@@ -1531,7 +1538,7 @@ def cmd_arxiv(args):
                          max_n=getattr(args, "max_n", None),
                          dry_run=getattr(args, "dry_run", False),
                          force=getattr(args, "force", False))
-    print("Uso: arxiv {init|fetch|triage} [<proyecto>]")
+    print("Uso: arxiv {init|fetch|triage|daily|install|uninstall} [<proyecto>]")
     return 1
 
 
@@ -2576,7 +2583,7 @@ def _build_parser():
 
     # --- arxiv ---
     arx_p = subparsers.add_parser("arxiv",
-        help="Feed diario de arXiv: bandeja en notes/ y triaje a highlights")
+        help="Feed diario de arXiv: bandeja en notes/ y triaje por días")
     arx_sub = arx_p.add_subparsers(dest="action")
     arx_init = arx_sub.add_parser("init",
         help=f"Crea notes/arxiv-temas.md (config) y la bandeja notes/arxiv.md")
@@ -2595,11 +2602,14 @@ def _build_parser():
     arx_fetch.add_argument("--force", action="store_true",
                            help="Pide a arXiv aunque estemos en espera por ritmo")
     arx_tri = arx_sub.add_parser("triage",
-        help="Promociona a highlights.md los items con la casilla marcada")
+        help="Procesa ya los días con `🗂️ día triado` marcado: curados y descartados")
     add_project_arg(arx_tri, required=False,
-                    help="Project (omitir = el único con feed)")
-    arx_tri.add_argument("--purge", action="store_true",
-                         help="Vacía sin preguntar los no marcados")
+                    help="Project (omitir = todos los que tengan feed)")
+    arx_sub.add_parser("daily",
+        help="Triaje + barrido + aviso, con globo de macOS (lo lanza launchd)")
+    arx_sub.add_parser("install",
+        help="Programa `arxiv daily` de lunes a viernes a las 09:00 (launchd)")
+    arx_sub.add_parser("uninstall", help="Quita la programación de las 09:00")
 
     # --- undo ---
     subparsers.add_parser("undo", help="Undo the last operation")

@@ -362,17 +362,21 @@ Ficheros antiguos con secciones `## <emoji> <Palabra>` se **migran perezosamente
 ```bash
 orbit arxiv init   <project>
 orbit arxiv fetch  [<project>] [--since FECHA] [--until FECHA] [--max N] [--dry-run] [--force]
-orbit arxiv triage [<project>] [--purge]
+orbit arxiv triage [<project>]
+orbit arxiv daily                 # lo que lanza launchd: triaje + barrido + aviso
+orbit arxiv install | uninstall   # programa / quita las 09:00 de lunes a viernes
 ```
 
 Barrido de arXiv por proyecto: los artículos nuevos que casan con tus temas
-caen en una **bandeja** dentro de `notes/`, tú marcas los que valen y el triaje
-los promociona a `highlights.md` como `📎 #referencia`.
+caen en una **bandeja** dentro de `notes/`, un bloque por día; se trían
+**por días** y lo aceptado pasa a `arxiv-curated.md` (ADR-063).
 
-**Dos ficheros en `notes/`**:
+**Cuatro ficheros en `notes/`**:
 
 - `arxiv-temas.md` — la **config**, la escribes tú; orbit sólo la lee.
 - `arxiv.md` — la **bandeja**, la escribe orbit; lo más reciente arriba.
+- `arxiv-curated.md` — lo **aceptado**; orbit sólo añade, enlazado desde `highlights.md`.
+- `arxiv-descartados.md` — lo no marcado de los días triados; red de seguridad, vacíalo cuando quieras.
 
 **Fichero de temas** — secciones reconocidas por su encabezado `##`:
 
@@ -397,6 +401,7 @@ Gómez Cadenas
 tope: 15
 umbral: 3
 retroceso: 7
+aviso: 100
 ```
 
 - La **etiqueta** tras el nombre del tema es la que aparece en la entrada; si
@@ -409,7 +414,8 @@ retroceso: 7
 - Un autor vigilado suma 5, muy por encima de cualquier término suelto.
 - Un término de `Excluir` tumba la entrada entera.
 - `tope` = artículos escritos por barrido · `umbral` = puntuación mínima ·
-  `retroceso` = días que mira atrás el primer barrido.
+  `retroceso` = días que mira atrás el primer barrido · `aviso` = artículos
+  sin triar a partir de los que se avisa (`0` = nunca).
 
 **Recuperar un tramo viejo**: `--since` ignora la marca de agua y `--until`
 acota el final. Un barrido trae como mucho 1000 artículos, los más recientes
@@ -428,16 +434,31 @@ diario sigue cubriendo los días pendientes.
 estado y no se le vuelve a pedir hasta que pase, ni siquiera desde el arranque.
 Insistir alarga el bloqueo. `--force` la ignora, para cuando sabes que ya pasó.
 
-**Marcado y triaje**: cada artículo de la bandeja es una línea con casilla,
-`- [ ] 📎 [título](url) #tema`. Marca la casilla (un clic en Obsidian, una `x`
-en cualquier editor) y lanza `arxiv triage`. Escribir `#relevante` en la línea
-marca igual, para cuando la casilla no sea clicable. Los marcados pasan a
-`highlights.md` conservando sus etiquetas de tema, y salen de la bandeja. Los
-no marcados se quedan; `triage` pregunta si vaciarlos (defecto **No**), y
-`--purge` los tira sin preguntar.
+**Triaje por días**: cada bloque de la bandeja empieza con una casilla
+`- [ ] 🗂️ día triado` y sigue con los artículos, `- [ ] 📎 [título](url) #tema`.
 
-**Automático**: la acción `arxiv_fetch` de la cadena `shell_start` barre los
-días laborables, una vez al día, en todo proyecto que tenga fichero de temas.
+1. Marca los artículos que quieras conservar (un clic en Obsidian; escribir
+   `#relevante` en la línea vale igual).
+2. Marca la casilla **🗂️ día triado** del bloque.
+3. Al procesarse — barrido de las 09:00, arranque de orbit o `arxiv triage` —
+   lo marcado de ese día va a `arxiv-curated.md` (sin casilla, bajo la cabecera
+   del día), lo demás a `arxiv-descartados.md`, y el bloque sale de la bandeja.
+
+Un día sin la casilla marcada no se toca, aunque tenga artículos marcados.
+Si marcaste el día por error, lo descartado está en `arxiv-descartados.md`.
+
+**Automático**: dos disparos, el mismo trabajo (triaje de los días marcados +
+barrido + aviso), y la marca de agua impide que se barra dos veces:
+
+- `arxiv install` programa `arxiv daily` de lunes a viernes a las 09:00
+  (launchd, `~/Library/LaunchAgents/com.orbit.arxiv.<workspace>.plist`, log en
+  `~/Library/Logs/orbit/arxiv-<workspace>.log`). Avisa con un globo de macOS.
+  Mac dormido a esa hora → corre al despertar.
+- La acción `arxiv_fetch` de la cadena `shell_start`, al abrir orbit: cubre
+  los días con el Mac apagado a las 09:00.
+
+**Aviso**: con `aviso` (100 por defecto) o más artículos sin triar, el arranque
+y el globo dicen cuántos y en cuántos días.
 Silenciosa cuando no hay nada. Si arXiv no responde, la marca de agua no avanza
 y se reintenta al día siguiente. El estado vive en `<workspace>/.arxiv-state.json`
 (última fecha barrida + identificadores ya vistos, deduplicados **sin versión**,

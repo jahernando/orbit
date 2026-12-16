@@ -1,14 +1,21 @@
 """arxiv.py — feed diario de arXiv por proyecto (fetch → bandeja → triaje).
 
-Tres ficheros en juego:
+Cuatro ficheros en juego, todos en ``notes/`` del proyecto:
 
-  notes/arxiv-temas.md   config escrita a mano. **Orbit sólo lee.**
-  notes/arxiv.md         bandeja de entrada. Orbit inserta por arriba.
-  highlights.md          destino de lo que el usuario marca `#relevante`.
+  arxiv-temas.md         config escrita a mano. **Orbit sólo lee.**
+  arxiv.md               bandeja de entrada. Orbit inserta por arriba un bloque
+                         por barrido, con una casilla `🗂️ día triado`.
+  arxiv-curated.md       lo aceptado: artículos marcados de un día triado.
+  arxiv-descartados.md   lo demás de un día triado (red de seguridad).
 
-El barrido corre en la cadena `shell_start` (action ``arxiv_fetch``): días
-laborables, una vez al día, y sólo en los proyectos que tengan fichero de
-temas. La marca de agua vive en ``ORBIT_HOME/.arxiv-state.json`` y sólo avanza
+El triaje es **por días** (ADR-063): marcar la casilla del día significa "este
+día está mirado"; al procesarlo, los artículos marcados pasan a curados, el
+resto a descartados, y el bloque sale de la bandeja.
+
+El barrido corre en la cadena `shell_start` (action ``arxiv_fetch``) y, si se
+instala, a las 09:00 de los días laborables vía launchd (``arxiv install``).
+En ambos casos: días laborables, una vez al día, y sólo en los proyectos que
+tengan fichero de temas. La marca de agua vive en ``ORBIT_HOME/.arxiv-state.json`` y sólo avanza
 si la descarga fue bien, de modo que un arXiv caído se reintenta al día
 siguiente sin perder artículos.
 
@@ -16,11 +23,12 @@ Filtro en capas: categorías de arXiv → puntuación por términos → autores
 vigilados → exclusiones. El hueco para una pasada de LLM está marcado en
 ``_score_entry``; hoy no se usa (decisión: medir el ruido antes).
 
-Ver ADR-050.
+Ver ADR-050 y ADR-063.
 """
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import time
@@ -38,8 +46,10 @@ from core.config import ORBIT_HOME, normalize as _normalize
 
 # ── Constantes ───────────────────────────────────────────────────────────────
 
-TOPICS_FILENAME = "arxiv-temas.md"
-INBOX_FILENAME  = "arxiv.md"
+TOPICS_FILENAME  = "arxiv-temas.md"
+INBOX_FILENAME   = "arxiv.md"
+CURATED_FILENAME = "arxiv-curated.md"
+DISCARD_FILENAME = "arxiv-descartados.md"
 STATE_PATH      = ORBIT_HOME / ".arxiv-state.json"
 
 API_URL     = "https://export.arxiv.org/api/query"
@@ -53,6 +63,9 @@ COOLDOWN_HOURS = 6          # tras un rechazo por ritmo, no volver a intentarlo
 
 MARK_TAG    = "#relevante"
 SENTINEL    = "<!-- orbit:arxiv-inbox"
+CURATED_SENTINEL = "<!-- orbit:arxiv-curated"
+DISCARD_SENTINEL = "<!-- orbit:arxiv-descartados"
+DAY_MARK    = "- [ ] 🗂️ día triado"
 ITEM_EMOJI  = "📎"
 
 SEEN_CAP    = 3000         # ids recordados por proyecto (FIFO)
@@ -61,6 +74,7 @@ DEFAULTS = {
     "tope": 15,            # artículos escritos por barrido
     "umbral": 3,           # puntuación mínima para entrar
     "retroceso": 7,        # días que mira atrás el primer barrido
+    "aviso": 100,          # artículos sin triar a partir de los que se avisa
 }
 
 _ATOM = "{http://www.w3.org/2005/Atom}"
@@ -430,6 +444,17 @@ def _in_cooldown(st: dict) -> Optional[str]:
 
 # ── Bandeja ──────────────────────────────────────────────────────────────────
 
+_INBOX_HOWTO = (
+    "*Triaje por días: marca los artículos que quieras conservar y luego la "
+    "casilla `🗂️ día triado` del bloque. Al procesarse (barrido de las 09:00, "
+    "arranque de orbit o `arxiv triage`) lo marcado pasa a "
+    f"[{CURATED_FILENAME}](./{CURATED_FILENAME}), el resto a "
+    f"[{DISCARD_FILENAME}](./{DISCARD_FILENAME}), y el día sale de aquí.*")
+
+# Instrucciones de la bandeja anteriores a ADR-063: se sustituyen al migrar.
+_OLD_HOWTO_PREFIX = "*Marca la casilla de lo que quieras conservar y ejecuta"
+
+
 def _inbox_header(project_name: str) -> str:
     return (
         f"# arXiv — {project_name}\n"
@@ -437,8 +462,7 @@ def _inbox_header(project_name: str) -> str:
         f"*Bandeja de entrada. Lo más reciente arriba.*\n"
         f"*Temas y palabras clave: [{TOPICS_FILENAME}](./{TOPICS_FILENAME}) "
         f"— ese fichero lo escribes tú, orbit sólo lo lee.*\n"
-        f"*Marca la casilla de lo que quieras conservar y ejecuta "
-        f"`arxiv triage`. Escribir `{MARK_TAG}` en la línea vale igual.*\n"
+        f"{_INBOX_HOWTO}\n"
         f"\n"
         f"{SENTINEL} — orbit inserta las entradas nuevas justo debajo. "
         f"No borres esta línea. -->\n"
@@ -486,18 +510,49 @@ def render_block(entries: list, day: str, total_seen: int, dropped: int,
     if dropped:
         head += f" · {dropped} más por debajo del tope"
     head += f" · {total_seen} revisados"
-    return head + "\n\n" + "\n".join(entries) + "\n"
+    return head + "\n\n" + DAY_MARK + "\n" + "\n".join(entries) + "\n"
 
 
-def prepend_block(inbox_path: Path, project_name: str, block: str) -> None:
-    """Inserta *block* justo debajo del centinela, creando la bandeja si falta."""
+def _curated_header(project_name: str) -> str:
+    return (
+        f"# arXiv curado — {project_name}\n"
+        f"\n"
+        f"*Artículos aceptados en el triaje de [{INBOX_FILENAME}](./{INBOX_FILENAME}), "
+        f"agrupados por el día de la bandeja. Lo más reciente arriba. "
+        f"Este fichero es tuyo: orbit sólo añade.*\n"
+        f"\n"
+        f"{CURATED_SENTINEL} — orbit inserta los días triados justo debajo. "
+        f"No borres esta línea. -->\n"
+    )
+
+
+def _discard_header(project_name: str) -> str:
+    return (
+        f"# arXiv descartados — {project_name}\n"
+        f"\n"
+        f"*Lo no marcado de cada día triado en [{INBOX_FILENAME}](./{INBOX_FILENAME}). "
+        f"Red de seguridad: si descartaste algo por error, cópialo a "
+        f"[{CURATED_FILENAME}](./{CURATED_FILENAME}). Se puede vaciar cuando quieras.*\n"
+        f"\n"
+        f"{DISCARD_SENTINEL} — orbit inserta los días triados justo debajo. "
+        f"No borres esta línea. -->\n"
+    )
+
+
+def prepend_block(inbox_path: Path, project_name: str, block: str, *,
+                  sentinel: str = SENTINEL, header=None) -> None:
+    """Inserta *block* justo debajo del centinela, creando el fichero si falta.
+
+    Sirve para los tres ficheros que orbit escribe (bandeja, curados,
+    descartados): cada uno con su centinela y su cabecera.
+    """
     if not inbox_path.exists():
         inbox_path.parent.mkdir(parents=True, exist_ok=True)
-        inbox_path.write_text(_inbox_header(project_name))
+        inbox_path.write_text((header or _inbox_header)(project_name))
 
     text  = inbox_path.read_text()
     lines = text.splitlines()
-    idx = next((i for i, l in enumerate(lines) if SENTINEL in l), None)
+    idx = next((i for i, l in enumerate(lines) if sentinel in l), None)
     if idx is None:
         # Sin centinela (el usuario lo borró): añadimos al principio del cuerpo.
         inbox_path.write_text(block + "\n" + text)
@@ -594,13 +649,18 @@ def _resolve_project(project: str) -> Optional[Path]:
     return _find_new_project(project)
 
 
-def _inbox_linked(project_dir: Path) -> bool:
-    """¿Hay ya una referencia a la bandeja en highlights.md?"""
+def _hl_linked(project_dir: Path, filename: str) -> bool:
+    """¿Hay ya una referencia a `notes/<filename>` en highlights.md?"""
     from core.log import resolve_file
     hl = resolve_file(project_dir, "highlights")
     if not hl.exists():
         return False
-    return f"./notes/{INBOX_FILENAME}" in hl.read_text()
+    return f"./notes/{filename}" in hl.read_text()
+
+
+def _inbox_linked(project_dir: Path) -> bool:
+    """¿Hay ya una referencia a la bandeja en highlights.md?"""
+    return _hl_linked(project_dir, INBOX_FILENAME)
 
 
 def run_init(project: str) -> int:
@@ -810,7 +870,7 @@ def _fetch_one(project_dir: Path, *, since: Optional[str] = None,
               f"artículos: sólo se han mirado los más recientes.")
         print("   Repítela por tramos con --since y --until (una o dos semanas).")
     if res["written"] and not dry_run:
-        print(f"   notes/{INBOX_FILENAME} — marca la casilla y lanza `arxiv triage`")
+        print(f"   notes/{INBOX_FILENAME} — marca lo que valga y la casilla `🗂️ día triado`")
     return 0
 
 
@@ -863,101 +923,213 @@ def parse_inbox(lines: list) -> list:
     return items
 
 
-def _drop_lines(lines: list, items: list) -> list:
-    """Quita los items indicados y las cabeceras de día que se queden vacías."""
-    doomed = set()
-    for it in items:
-        doomed.update(range(it.start, it.end + 1))
-    kept = [l for i, l in enumerate(lines) if i not in doomed]
+# ── Triaje por días (ADR-063) ────────────────────────────────────────────────
 
-    out, i = [], 0
-    while i < len(kept):
-        line = kept[i]
-        if line.startswith("## "):
-            j = i + 1
-            has_item = False
-            while j < len(kept) and not kept[j].startswith("## "):
-                if _ITEM_RE.match(kept[j]):
-                    has_item = True
-                    break
-                j += 1
-            if not has_item:
-                i += 1
-                while i < len(kept) and not kept[i].startswith("## ") and not kept[i].strip():
-                    i += 1
-                continue
-        out.append(line)
-        i += 1
+_DAY_MARK_RE = re.compile(r"^-\s+\[(?P<check>.)\]\s+🗂️?\s*(?:día\s+)?triado", re.IGNORECASE)
+
+
+@dataclass
+class DayBlock:
+    head: str           # la línea `## …` tal cual
+    start: int          # índice de la cabecera
+    end: int            # índice de la última línea del bloque (inclusive)
+    triaged: bool
+    has_mark: bool      # ¿lleva ya la casilla del día?
+    items: list         # InboxItem con índices absolutos
+
+
+def _is_checked(check: Optional[str]) -> bool:
+    return (check or " ").strip().lower() not in ("", "-")
+
+
+def parse_blocks(lines: list) -> list:
+    """Los bloques de día de la bandeja: desde cada `## ` hasta el siguiente."""
+    heads = [i for i, l in enumerate(lines) if l.startswith("## ")]
+    blocks = []
+    for n, start in enumerate(heads):
+        end = (heads[n + 1] if n + 1 < len(heads) else len(lines)) - 1
+        while end > start and not lines[end].strip():
+            end -= 1
+        body = lines[start + 1:end + 1]
+        mark = next((m for m in (_DAY_MARK_RE.match(l) for l in body) if m), None)
+        items = parse_inbox(body)
+        for it in items:
+            it.start += start + 1
+            it.end += start + 1
+        blocks.append(DayBlock(head=lines[start], start=start, end=end,
+                               triaged=bool(mark) and _is_checked(mark.group("check")),
+                               has_mark=bool(mark), items=items))
+    return blocks
+
+
+def _item_lines(lines: list, it: InboxItem) -> list:
+    """Las líneas de un item, sin blancos de cola."""
+    out = lines[it.start:it.end + 1]
+    while out and not out[-1].strip():
+        out.pop()
     return out
 
 
-def run_triage(project: Optional[str] = None, purge: bool = False) -> int:
-    """Promociona a highlights los items marcados y los saca de la bandeja."""
+def _curated_item(lines: list, it: InboxItem) -> list:
+    """Item aceptado: sin casilla ni `#relevante` ni la fecha de Obsidian Tasks."""
+    tags = " ".join(it.tags)
+    head = f"- {ITEM_EMOJI} [{it.title}]({it.url}) {tags}".rstrip()
+    return [head] + _item_lines(lines, it)[1:]
+
+
+def _discard_item(it: InboxItem) -> str:
+    tags = " ".join(it.tags)
+    return f"- [{it.title}]({it.url}) {tags}".rstrip()
+
+
+def migrate_inbox(inbox: Path) -> int:
+    """Pone la casilla del día a los bloques que no la tienen. Idempotente.
+
+    También sustituye las instrucciones de la cabecera anteriores a ADR-063.
+    Devuelve cuántos bloques ha tocado.
+    """
+    if not inbox.exists():
+        return 0
+    lines = inbox.read_text().splitlines()
+    touched = 0
+    header_fixed = False
+    for i, l in enumerate(lines):
+        if l.startswith(_OLD_HOWTO_PREFIX):
+            lines[i] = _INBOX_HOWTO
+            header_fixed = True
+            break
+    for blk in reversed(parse_blocks(lines)):
+        if blk.has_mark:
+            continue
+        # Debajo de la cabecera, saltando el blanco que la separa del primer item.
+        at = blk.start + 1
+        if at < len(lines) and not lines[at].strip():
+            at += 1
+        lines.insert(at, DAY_MARK)
+        touched += 1
+    if touched or header_fixed:
+        inbox.write_text("\n".join(lines).rstrip() + "\n")
+    return touched
+
+
+def process_triaged(project_dir: Path) -> dict:
+    """Saca de la bandeja los días con la casilla marcada.
+
+    Orden de escritura: primero curados y descartados, después la bandeja. Si
+    algo falla a mitad, como mucho queda un día duplicado, nunca uno perdido.
+    """
+    inbox = project_dir / "notes" / INBOX_FILENAME
+    res = {"days": 0, "kept": 0, "dropped": 0}
+    if not inbox.exists():
+        return res
+    migrate_inbox(inbox)
+    lines = inbox.read_text().splitlines()
+    done = [b for b in parse_blocks(lines) if b.triaged]
+    if not done:
+        return res
+
+    curated_parts, discard_parts = [], []
+    for blk in done:
+        kept    = [it for it in blk.items if it.marked]
+        dropped = [it for it in blk.items if not it.marked]
+        if kept:
+            body = []
+            for it in kept:
+                body.extend(_curated_item(lines, it))
+            curated_parts.append(blk.head + "\n\n" + "\n".join(body))
+        if dropped:
+            discard_parts.append(blk.head + "\n\n"
+                                 + "\n".join(_discard_item(it) for it in dropped))
+        res["kept"] += len(kept)
+        res["dropped"] += len(dropped)
+    res["days"] = len(done)
+
+    notes = project_dir / "notes"
+    if curated_parts:
+        curated = notes / CURATED_FILENAME
+        first_time = not curated.exists()
+        prepend_block(curated, project_dir.name, "\n\n".join(curated_parts) + "\n",
+                      sentinel=CURATED_SENTINEL, header=_curated_header)
+        if first_time and not _hl_linked(project_dir, CURATED_FILENAME):
+            from core.highlights import run_hl_add
+            run_hl_add(project_dir.name, "arXiv curado", "refs",
+                       link=f"./notes/{CURATED_FILENAME}")
+    if discard_parts:
+        prepend_block(notes / DISCARD_FILENAME, project_dir.name,
+                      "\n\n".join(discard_parts) + "\n",
+                      sentinel=DISCARD_SENTINEL, header=_discard_header)
+
+    doomed = set()
+    for blk in done:
+        doomed.update(range(blk.start, blk.end + 1))
+    kept_lines = [l for i, l in enumerate(lines) if i not in doomed]
+    # Colapsa los blancos dobles que deja un bloque arrancado.
+    out = []
+    for l in kept_lines:
+        if not l.strip() and out and not out[-1].strip():
+            continue
+        out.append(l)
+    inbox.write_text("\n".join(out).rstrip() + "\n")
+    return res
+
+
+def pending_stats(project_dir: Path) -> dict:
+    """Artículos y días sin triar en la bandeja."""
+    inbox = project_dir / "notes" / INBOX_FILENAME
+    if not inbox.exists():
+        return {"articles": 0, "days": 0}
+    blocks = [b for b in parse_blocks(inbox.read_text().splitlines()) if not b.triaged]
+    return {"articles": sum(len(b.items) for b in blocks),
+            "days": sum(1 for b in blocks if b.items)}
+
+
+def pending_warning(project_dir: Path) -> Optional[str]:
+    """Texto del aviso si los artículos sin triar llegan al umbral `aviso`."""
+    cfg = load_topics(project_dir)
+    limit = cfg.setting("aviso") if cfg else DEFAULTS["aviso"]
+    st = pending_stats(project_dir)
+    if limit <= 0 or st["articles"] < limit:
+        return None
+    return (f"arXiv [{project_dir.name}]: {st['articles']} artículos sin triar "
+            f"en {st['days']} día{'s' if st['days'] != 1 else ''} "
+            f"(aviso desde {limit})")
+
+
+def _report_triage(project_dir: Path, res: dict) -> None:
+    if not res["days"]:
+        return
+    print(f"✓ [{project_dir.name}] {res['days']} día{'s' if res['days'] != 1 else ''} "
+          f"triado{'s' if res['days'] != 1 else ''}: "
+          f"{res['kept']} a notes/{CURATED_FILENAME}, "
+          f"{res['dropped']} a notes/{DISCARD_FILENAME}")
+
+
+def run_triage(project: Optional[str] = None) -> int:
+    """Procesa ya los días marcados como triados (sin esperar al barrido)."""
     if project is None:
         targets = feed_projects()
-        if len(targets) == 1:
-            project_dir = targets[0]
-        elif not targets:
+        if not targets:
             print(f"Ningún proyecto tiene notes/{TOPICS_FILENAME}.")
-            return 1
-        else:
-            print("Varios proyectos con feed — indica cuál:")
-            for d in targets:
-                print(f"  {d.name}")
             return 1
     else:
         project_dir = _resolve_project(project)
         if project_dir is None:
             return 1
+        targets = [project_dir]
 
-    inbox = project_dir / "notes" / INBOX_FILENAME
-    if not inbox.exists():
-        print(f"Error: [{project_dir.name}] no tiene notes/{INBOX_FILENAME}.")
-        return 1
-
-    lines  = inbox.read_text().splitlines()
-    items  = parse_inbox(lines)
-    marked = [it for it in items if it.marked]
-    rest   = [it for it in items if not it.marked]
-
-    if not items:
-        print(f"[{project_dir.name}] la bandeja está vacía.")
-        return 0
-
-    if marked:
-        from core.highlights import run_hl_add
-        for it in marked:
-            run_hl_add(project_dir.name, it.title, "refs",
-                       link=it.url, tags=it.tags)
-        lines = _drop_lines(lines, marked)
-        inbox.write_text("\n".join(lines).rstrip() + "\n")
-        print(f"✓ [{project_dir.name}] {len(marked)} promovido"
-              f"{'s' if len(marked) != 1 else ''} a highlights.md como 📎")
-    else:
-        print(f"[{project_dir.name}] ningún item marcado "
-              f"(casilla o {MARK_TAG}).")
-
-    if not rest:
-        return 0
-
-    n = len(rest)
-    if not purge:
-        if not sys.stdin.isatty():
-            print(f"   Quedan {n} sin marcar en la bandeja.")
-            return 0
-        try:
-            ans = input(f"  ¿Vaciar los {n} sin marcar? [s/N]: ").strip().lower()
-        except (EOFError, KeyboardInterrupt):
-            print()
-            return 0
-        if ans not in ("s", "si", "sí", "y", "yes"):
-            print(f"   Quedan {n} sin marcar en la bandeja.")
-            return 0
-
-    lines = _drop_lines(lines, parse_inbox(lines))
-    inbox.write_text("\n".join(lines).rstrip() + "\n")
-    print(f"✓ [{project_dir.name}] bandeja vaciada ({n} descartado"
-          f"{'s' if n != 1 else ''})")
+    for project_dir in targets:
+        inbox = project_dir / "notes" / INBOX_FILENAME
+        if not inbox.exists():
+            print(f"Error: [{project_dir.name}] no tiene notes/{INBOX_FILENAME}.")
+            return 1
+        res = process_triaged(project_dir)
+        if not res["days"]:
+            print(f"[{project_dir.name}] ningún día con la casilla `🗂️ día triado` marcada.")
+        _report_triage(project_dir, res)
+        st = pending_stats(project_dir)
+        if st["articles"]:
+            print(f"   Quedan {st['articles']} sin triar en {st['days']} "
+                  f"día{'s' if st['days'] != 1 else ''}.")
     return 0
 
 
@@ -973,47 +1145,246 @@ def feed_projects() -> list:
     return out
 
 
+def daily_sweep(projects: Optional[list] = None) -> dict:
+    """Lo que hace el barrido diario, venga del arranque o de launchd.
+
+    1. Procesa los días triados (siempre, también en fin de semana: es una
+       decisión que el usuario ya tomó y no depende de arXiv).
+    2. Barre arXiv los días laborables, una vez al día por proyecto.
+    3. Calcula el aviso de artículos sin triar.
+
+    Nunca lanza. Devuelve ``ok``, ``msg``, ``lines`` (informe para el usuario),
+    ``warnings``, ``written`` y ``skipped``.
+    """
+    out = {"ok": True, "msg": "", "lines": [], "warnings": [], "written": 0}
+    try:
+        projects = feed_projects() if projects is None else projects
+    except Exception as exc:
+        return {**out, "ok": False, "msg": f"{type(exc).__name__}: {exc}"}
+    if not projects:
+        return {**out, "msg": "sin proyectos con feed", "skipped": True}
+
+    failed = []
+    for project_dir in projects:
+        try:
+            res = process_triaged(project_dir)
+        except Exception as exc:
+            failed.append(f"{project_dir.name}: triaje {type(exc).__name__}")
+            continue
+        if res["days"]:
+            out["lines"].append(
+                f"🗂️ [{project_dir.name}] {res['days']} día{'s' if res['days'] != 1 else ''} "
+                f"triado{'s' if res['days'] != 1 else ''}: {res['kept']} curado"
+                f"{'s' if res['kept'] != 1 else ''}, {res['dropped']} descartado"
+                f"{'s' if res['dropped'] != 1 else ''}")
+
+    today = date.today()
+    if today.weekday() >= 5:
+        out["msg"] = "fin de semana"
+    else:
+        state = _load_state()
+        pending = [d for d in projects
+                   if _project_state(state, d.name).get("last_run") != today.isoformat()]
+        if not pending:
+            out["msg"] = "ya barrido hoy"
+        for project_dir in pending:
+            try:
+                res = fetch_for_project(project_dir, quiet=True)
+            except Exception as exc:
+                failed.append(f"{project_dir.name}: {type(exc).__name__}")
+                continue
+            if not res["ok"]:
+                if not res.get("cooldown"):
+                    failed.append(f"{project_dir.name}: {res['msg']}")
+                continue
+            out["written"] += res["written"]
+            if res["written"]:
+                out["lines"].append(
+                    f"📎 {res['written']} artículo{'s' if res['written'] != 1 else ''} "
+                    f"nuevo{'s' if res['written'] != 1 else ''} en "
+                    f"[{project_dir.name}] notes/{INBOX_FILENAME}")
+        if pending:
+            out["msg"] = f"{out['written']} nuevos"
+
+    for project_dir in projects:
+        try:
+            w = pending_warning(project_dir)
+        except Exception:
+            w = None
+        if w:
+            out["warnings"].append(w)
+
+    if failed:
+        out["ok"] = False
+        out["msg"] = "; ".join(failed)
+    return out
+
+
 def _action_arxiv_fetch(ctx):
-    """Barrido diario: días laborables, una vez al día, por proyecto configurado.
+    """Acción de `shell_start`: triaje de días marcados + barrido + aviso.
 
     Silencioso cuando no hay nada que hacer. Nunca rompe el arranque: un fallo
     de red deja la marca de agua quieta y se reintenta mañana.
     """
+    res = daily_sweep()
+    for line in res["lines"]:
+        print(f"  {line}")
+    for w in res["warnings"]:
+        print(f"  ⚠️  {w}")
+    keep = {"ok": res["ok"], "msg": res["msg"]}
+    if res.get("skipped"):
+        keep["skipped"] = True
+    return keep
+
+
+# ── Disparo a hora fija (launchd) ────────────────────────────────────────────
+
+LAUNCHD_HOUR   = 9
+LAUNCHD_MINUTE = 0
+
+
+def _ws_slug() -> str:
+    """`🚀orbit-ws` → `orbit-ws`: etiqueta de launchd estable y en ASCII."""
+    text = unicodedata.normalize("NFKD", Path(ORBIT_HOME).name)
+    text = re.sub(r"[^A-Za-z0-9_.-]+", "", text.encode("ascii", "ignore").decode())
+    return text.strip(".-") or "workspace"
+
+
+def launchd_label() -> str:
+    return f"com.orbit.arxiv.{_ws_slug()}"
+
+
+def launchd_plist_path() -> Path:
+    return Path.home() / "Library" / "LaunchAgents" / f"{launchd_label()}.plist"
+
+
+def _log_path() -> Path:
+    return Path.home() / "Library" / "Logs" / "orbit" / f"arxiv-{_ws_slug()}.log"
+
+
+def generate_plist(python_path: str, orbit_py: Path) -> str:
+    """Plist de launchd: lunes a viernes a las 09:00, `orbit arxiv daily`.
+
+    Si el Mac está dormido a esa hora, launchd lo lanza al despertar. Si está
+    apagado no hay disparo: lo cubre el arranque de orbit.
+    """
+    import xml.sax.saxutils as _x
+    args = [python_path, str(orbit_py), "arxiv", "daily"]
+    args_xml = "\n".join(f"    <string>{_x.escape(a)}</string>" for a in args)
+    days_xml = "\n".join(
+        f"    <dict>\n"
+        f"      <key>Weekday</key><integer>{wd}</integer>\n"
+        f"      <key>Hour</key><integer>{LAUNCHD_HOUR}</integer>\n"
+        f"      <key>Minute</key><integer>{LAUNCHD_MINUTE}</integer>\n"
+        f"    </dict>" for wd in range(1, 6))
+    log = _x.escape(str(_log_path()))
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>{launchd_label()}</string>
+
+  <key>ProgramArguments</key>
+  <array>
+{args_xml}
+  </array>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>ORBIT_HOME</key>
+    <string>{_x.escape(str(ORBIT_HOME))}</string>
+  </dict>
+
+  <key>StartCalendarInterval</key>
+  <array>
+{days_xml}
+  </array>
+
+  <key>StandardOutPath</key>
+  <string>{log}</string>
+
+  <key>StandardErrorPath</key>
+  <string>{log}</string>
+</dict>
+</plist>
+"""
+
+
+def _launchctl(*args: str) -> tuple:
+    import subprocess
     try:
-        projects = feed_projects()
-    except Exception as exc:
-        return {"ok": False, "msg": f"{type(exc).__name__}: {exc}"}
+        r = subprocess.run(["launchctl", *args], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, str(exc)
+    return r.returncode == 0, (r.stdout or r.stderr or "ok").strip()
 
-    if not projects:
-        return {"ok": True, "msg": "sin proyectos con feed", "skipped": True}
 
-    today = date.today()
-    if today.weekday() >= 5:
-        return {"ok": True, "msg": "fin de semana"}
+def _gui_domain() -> str:
+    return f"gui/{os.getuid()}"
 
-    state = _load_state()
-    pending = [d for d in projects
-               if _project_state(state, d.name).get("last_run") != today.isoformat()]
-    if not pending:
-        return {"ok": True, "msg": "ya barrido hoy"}
 
-    total, failed = 0, []
-    for project_dir in pending:
-        try:
-            res = fetch_for_project(project_dir, quiet=True)
-        except Exception as exc:
-            failed.append(f"{project_dir.name}: {type(exc).__name__}")
-            continue
-        if not res["ok"]:
-            if not res.get("cooldown"):
-                failed.append(f"{project_dir.name}: {res['msg']}")
-            continue
-        total += res["written"]
-        if res["written"]:
-            print(f"  📎 {res['written']} artículo{'s' if res['written'] != 1 else ''} "
-                  f"nuevo{'s' if res['written'] != 1 else ''} en "
-                  f"[{project_dir.name}] notes/{INBOX_FILENAME}")
+def run_install() -> int:
+    """`arxiv install`: barrido a las 09:00 de los días laborables (launchd)."""
+    if not feed_projects():
+        print(f"Ningún proyecto de este workspace tiene notes/{TOPICS_FILENAME}; no instalo nada.")
+        return 1
+    orbit_py = Path(__file__).resolve().parent.parent / "orbit.py"
+    plist = launchd_plist_path()
+    plist.parent.mkdir(parents=True, exist_ok=True)
+    _log_path().parent.mkdir(parents=True, exist_ok=True)
+    if plist.exists():
+        _launchctl("bootout", f"{_gui_domain()}/{launchd_label()}")
+    plist.write_text(generate_plist(sys.executable, orbit_py))
+    ok, msg = _launchctl("bootstrap", _gui_domain(), str(plist))
+    if not ok:
+        print(f"✗ launchctl bootstrap falló: {msg}")
+        return 1
+    print(f"✓ arXiv programado: lunes a viernes a las {LAUNCHD_HOUR:02d}:{LAUNCHD_MINUTE:02d} "
+          f"({launchd_label()})")
+    print(f"   plist: {plist}")
+    print(f"   log:   {_log_path()}")
+    print("   Mac dormido a esa hora → corre al despertar; apagado → lo cubre el arranque de orbit.")
+    return 0
 
-    if failed:
-        return {"ok": False, "msg": "; ".join(failed)}
-    return {"ok": True, "msg": f"{total} nuevos"}
+
+def run_uninstall() -> int:
+    plist = launchd_plist_path()
+    if not plist.exists():
+        print("ℹ️  arXiv no estaba programado en este workspace.")
+        return 0
+    _launchctl("bootout", f"{_gui_domain()}/{launchd_label()}")
+    plist.unlink()
+    print(f"✓ arXiv desprogramado ({launchd_label()}). El arranque de orbit sigue barriendo.")
+    return 0
+
+
+def _notify(title: str, text: str) -> None:
+    """Globo de macOS. Silencioso si no se puede (no es macOS, sin osascript…)."""
+    import subprocess
+    esc = lambda s: s.replace("\\", "\\\\").replace('"', '\\"')
+    try:
+        subprocess.run(["osascript", "-e",
+                        f'display notification "{esc(text)}" with title "{esc(title)}"'],
+                       capture_output=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def run_daily() -> int:
+    """`arxiv daily`: lo que lanza launchd. Informe al log + globo si hay algo."""
+    stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+    res = daily_sweep()
+    print(f"[{stamp}] {res['msg'] or 'sin barrido'}")
+    for line in res["lines"]:
+        print(f"  {line}")
+    for w in res["warnings"]:
+        print(f"  ⚠️  {w}")
+    bits = []
+    if res["written"]:
+        bits.append(f"{res['written']} artículo{'s' if res['written'] != 1 else ''} "
+                    f"nuevo{'s' if res['written'] != 1 else ''}")
+    bits.extend(res["warnings"])
+    if bits:
+        _notify("orbit · arXiv", " · ".join(bits))
+    return 0 if res["ok"] else 1

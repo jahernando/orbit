@@ -246,46 +246,174 @@ def test_parse_inbox_finds_marks_and_tags():
     assert items[0].tags == ["#neutrinos"]
 
 
-def test_drop_lines_takes_the_body_with_the_item():
-    lines = _INBOX.splitlines()
-    items = arxiv.parse_inbox(lines)
-    kept = arxiv._drop_lines(lines, [items[0]])
-    assert "Uno" not in "\n".join(kept)
-    assert "coincide: neutrino" not in "\n".join(kept)
-    assert "Dos" in "\n".join(kept)
+_DAYS = """\
+# arXiv — 📖phys
+
+<!-- orbit:arxiv-inbox — orbit inserta las entradas nuevas justo debajo. No borres esta línea. -->
+
+## 2026-09-12 · 2 artículos · 30 revisados
+
+- [ ] 🗂️ día triado
+- [x] 📎 [Tres](https://arxiv.org/abs/3) #neutrinos
+  - 3 · hep-ex · 2026-09-12 · C. Tres
+- [ ] 📎 [Cuatro](https://arxiv.org/abs/4) #ia
+  - 4 · hep-ex · 2026-09-12 · D. Cuatro
+
+## 2026-09-11 · 2 artículos · 40 revisados
+
+- [x] 🗂️ día triado ✅ 2026-12-16
+- [x] 📎 [Uno](https://arxiv.org/abs/1) #neutrinos #relevante ✅ 2026-12-16
+  - 1 · hep-ex · 2026-09-10 · A. Uno
+  - coincide: neutrino
+- [ ] 📎 [Dos](https://arxiv.org/abs/2) #detectores
+  - 2 · hep-ex · 2026-09-10 · B. Dos
+"""
 
 
-def test_drop_lines_removes_the_day_header_when_empty():
-    lines = _INBOX.splitlines()
-    kept = arxiv._drop_lines(lines, arxiv.parse_inbox(lines))
-    assert not any(l.startswith("## 2026-09-11") for l in kept)
-    assert any(arxiv.SENTINEL in l for l in kept)
+def _write_inbox(proj, text=_DAYS):
+    path = proj / "notes" / arxiv.INBOX_FILENAME
+    path.write_text(text)
+    return path
 
 
-def test_triage_promotes_marked_to_highlights(feed_env, monkeypatch):
+def test_parse_blocks_reads_the_day_mark():
+    blocks = arxiv.parse_blocks(_DAYS.splitlines())
+    assert [b.triaged for b in blocks] == [False, True]
+    assert [len(b.items) for b in blocks] == [2, 2]
+    assert all(b.has_mark for b in blocks)
+
+
+def test_rendered_block_carries_the_day_mark():
+    block = arxiv.render_block(["- [ ] 📎 [T](u) #x"], "2026-12-16", 10, 0)
+    lines = block.splitlines()
+    assert lines[2] == arxiv.DAY_MARK
+    assert arxiv.parse_blocks(lines)[0].has_mark
+
+
+def test_triaged_day_splits_into_curated_and_discarded(feed_env):
     proj = feed_env["proj"]
-    (proj / "notes" / arxiv.INBOX_FILENAME).write_text(_INBOX)
-    monkeypatch.setattr("sys.stdin.isatty", lambda: False, raising=False)
+    inbox = _write_inbox(proj)
+    res = arxiv.process_triaged(proj)
+    assert res == {"days": 1, "kept": 1, "dropped": 1}
 
-    rc = arxiv.run_triage(proj.name)
-    assert rc == 0
+    curated = (proj / "notes" / arxiv.CURATED_FILENAME).read_text()
+    assert "## 2026-09-11 · 2 artículos · 40 revisados" in curated
+    assert "- 📎 [Uno](https://arxiv.org/abs/1) #neutrinos\n  - 1 · hep-ex" in curated
+    assert "#relevante" not in curated and "✅" not in curated
+    assert "Dos" not in curated and arxiv.CURATED_SENTINEL in curated
 
+    dropped = (proj / "notes" / arxiv.DISCARD_FILENAME).read_text()
+    assert "- [Dos](https://arxiv.org/abs/2) #detectores" in dropped
+    assert "Uno" not in dropped
+
+    left = inbox.read_text()
+    assert "2026-09-11" not in left and "Uno" not in left and "Dos" not in left
+    # El día sin triar no se toca, aunque tenga artículos marcados.
+    assert "- [x] 📎 [Tres]" in left and "Cuatro" in left
+    assert arxiv.SENTINEL in left
+
+
+def test_untriaged_day_is_left_alone(feed_env):
+    proj = feed_env["proj"]
+    text = _DAYS.replace("- [x] 🗂️ día triado ✅ 2026-12-16", "- [ ] 🗂️ día triado")
+    inbox = _write_inbox(proj, text)
+    assert arxiv.process_triaged(proj)["days"] == 0
+    assert inbox.read_text() == text
+    assert not (proj / "notes" / arxiv.CURATED_FILENAME).exists()
+
+
+def test_curated_is_linked_from_highlights_once(feed_env):
+    proj = feed_env["proj"]
+    _write_inbox(proj)
+    arxiv.process_triaged(proj)
+    _write_inbox(proj)
+    arxiv.process_triaged(proj)
     hl = (proj / "highlights.md").read_text()
-    assert "- 📎 [Uno](https://arxiv.org/abs/1) #referencia #neutrinos" in hl
-    assert "Dos" not in hl
-
-    inbox = (proj / "notes" / arxiv.INBOX_FILENAME).read_text()
-    assert "Uno" not in inbox
-    assert "Dos" in inbox
+    assert hl.count(f"./notes/{arxiv.CURATED_FILENAME}") == 1
+    # Dos triajes del mismo día → dos bloques, el último arriba: nada se pierde.
+    assert (proj / "notes" / arxiv.CURATED_FILENAME).read_text().count("[Uno]") == 2
 
 
-def test_triage_purge_empties_the_rest(feed_env):
+def test_day_with_nothing_marked_goes_entirely_to_discarded(feed_env):
     proj = feed_env["proj"]
-    (proj / "notes" / arxiv.INBOX_FILENAME).write_text(_INBOX)
-    arxiv.run_triage(proj.name, purge=True)
-    inbox = (proj / "notes" / arxiv.INBOX_FILENAME).read_text()
-    assert "Uno" not in inbox and "Dos" not in inbox
-    assert arxiv.SENTINEL in inbox
+    _write_inbox(proj, _DAYS.replace("- [x] 📎 [Uno]", "- [ ] 📎 [Uno]")
+                            .replace(" #relevante", ""))
+    res = arxiv.process_triaged(proj)
+    assert res == {"days": 1, "kept": 0, "dropped": 2}
+    assert not (proj / "notes" / arxiv.CURATED_FILENAME).exists()
+
+
+_OLD = """\
+# arXiv — 📖phys
+
+*Marca la casilla de lo que quieras conservar y ejecuta `arxiv triage`. Escribir `#relevante` en la línea vale igual.*
+
+<!-- orbit:arxiv-inbox — orbit inserta las entradas nuevas justo debajo. No borres esta línea. -->
+
+## 2026-09-12 · 1 artículo · 30 revisados
+
+- [ ] 📎 [Tres](https://arxiv.org/abs/3) #neutrinos
+  - 3 · hep-ex · 2026-09-12 · C. Tres
+
+## 2026-09-11 · 1 artículo · 40 revisados
+
+- [x] 📎 [Uno](https://arxiv.org/abs/1) #neutrinos
+"""
+
+
+def test_migration_adds_the_day_mark_once(tmp_path):
+    inbox = tmp_path / "arxiv.md"
+    inbox.write_text(_OLD)
+    assert arxiv.migrate_inbox(inbox) == 2
+    text = inbox.read_text()
+    assert text.count(arxiv.DAY_MARK) == 2
+    assert "## 2026-09-12 · 1 artículo · 30 revisados\n\n- [ ] 🗂️ día triado\n- [ ] 📎 [Tres]" in text
+    assert "Marca la casilla de lo que" not in text and "Triaje por días" in text
+    # Idempotente.
+    assert arxiv.migrate_inbox(inbox) == 0
+    assert inbox.read_text() == text
+    # La marca de un artículo no se pierde al migrar.
+    assert "- [x] 📎 [Uno]" in text
+
+
+def test_pending_stats_and_warning(feed_env):
+    proj = feed_env["proj"]
+    _write_inbox(proj)
+    assert arxiv.pending_stats(proj) == {"articles": 2, "days": 1}
+    assert arxiv.pending_warning(proj) is None          # aviso por defecto 100
+    topics = proj / "notes" / arxiv.TOPICS_FILENAME
+    topics.write_text(topics.read_text() + "aviso: 2\n")
+    w = arxiv.pending_warning(proj)
+    assert w and "2 artículos sin triar en 1 día" in w
+
+
+def test_triage_command_processes_now(feed_env, capsys):
+    proj = feed_env["proj"]
+    _write_inbox(proj)
+    assert arxiv.run_triage(proj.name) == 0
+    out = capsys.readouterr().out
+    assert "1 día triado: 1 a notes/arxiv-curated.md, 1 a notes/arxiv-descartados.md" in out
+    assert "Quedan 2 sin triar en 1 día" in out
+
+
+def test_startup_action_processes_triaged_days_even_on_a_quiet_day(feed_env, monkeypatch):
+    proj = feed_env["proj"]
+    _write_inbox(proj)
+    monkeypatch.setattr(arxiv, "fetch_entries", _fake_fetch([]))
+    arxiv._action_arxiv_fetch(None)
+    assert (proj / "notes" / arxiv.CURATED_FILENAME).exists()
+
+
+def test_plist_runs_weekdays_at_nine(monkeypatch, tmp_path):
+    monkeypatch.setattr(arxiv, "ORBIT_HOME", tmp_path / "🚀orbit-ws")
+    assert arxiv.launchd_label() == "com.orbit.arxiv.orbit-ws"
+    xml = arxiv.generate_plist("/py", Path("/x/orbit.py"))
+    import plistlib
+    data = plistlib.loads(xml.encode())
+    assert data["ProgramArguments"] == ["/py", "/x/orbit.py", "arxiv", "daily"]
+    assert data["EnvironmentVariables"]["ORBIT_HOME"].endswith("🚀orbit-ws")
+    assert sorted(d["Weekday"] for d in data["StartCalendarInterval"]) == [1, 2, 3, 4, 5]
+    assert {(d["Hour"], d["Minute"]) for d in data["StartCalendarInterval"]} == {(9, 0)}
 
 
 # ── Barrido ──────────────────────────────────────────────────────────────────

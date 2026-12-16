@@ -964,6 +964,30 @@ Tres fricciones reales:
 
 ---
 
+## ADR-063 — arXiv: triaje por días, curados aparte y disparo a las 09:00
+
+**Estado**: aceptada (2026-12-16). Sustituye los puntos 1 y 3 de [ADR-050](#adr-050--feed-de-arxiv-bandeja-en-notes-config-aparte-triaje-a-highlights).
+
+**Contexto**: tres meses después de ADR-050 la bandeja de `📖phys` tenía **281 artículos sin triar en 32 bloques y ninguno marcado**. Dos causas medidas, no supuestas: (a) marcar la casilla no hacía nada hasta lanzar `arxiv triage`, y el triaje por artículo obligaba a decidir de una vez sobre toda la bandeja (el "¿vaciar los N sin marcar?" era todo o nada); (b) el disparo sólo al abrir orbit dejó huecos — un barrido cubrió 23-11 → 09-12 de golpe, tocó el tope de 1000 artículos y dejó 46 fuera. Nadie avisaba del atasco.
+
+**Decisión**:
+
+1. **El día es la unidad de triaje.** Cada bloque lleva `- [ ] 🗂️ día triado` bajo su cabecera. Día marcado = mirado: lo marcado va a curados, lo no marcado a descartados, y el bloque sale de la bandeja. No hace falta una marca de "descartar" — en un día triado, no marcar *es* descartar. Un día sin su casilla no se toca, aunque tenga artículos marcados.
+2. **Lo aceptado va a `notes/arxiv-curated.md`, no a `highlights.md`.** Lo pidió el usuario: los `📎` de arXiv inundaban la verdad curada a mano del proyecto. El fichero se agrupa por el día de la bandeja y se enlaza **una vez** desde `highlights.md` (`refs`), igual que la bandeja. Coste aceptado: las vistas de orbit que leen `highlights.md` no ven cada artículo curado.
+3. **Lo descartado no se borra: `notes/arxiv-descartados.md`**, una línea por artículo. Marcar el día antes que los artículos tiraría el día entero; con el fichero es recuperable copiando la línea. Se puede vaciar a mano.
+4. **Procesado sin comando**: el barrido de las 09:00, el arranque de orbit y `arxiv triage` procesan los días triados (también en fin de semana: es una decisión del usuario, no depende de arXiv). Orden de escritura curados → descartados → bandeja: un fallo a mitad duplica un día, nunca lo pierde.
+5. **Disparo a las 09:00 de lunes a viernes vía launchd** (`arxiv install` → `com.orbit.arxiv.<workspace>`, ejecuta `orbit arxiv daily` con `ORBIT_HOME`). Revierte el punto 1 de ADR-050: los huecos reales pesan más que un plist que mantener. El arranque de orbit **se queda** como respaldo (Mac apagado a las 09:00); la marca de agua evita el doble barrido.
+6. **Aviso** con `aviso: N` en `## Ajustes` (100 por defecto, `0` = nunca): al arrancar y en el globo de macOS del barrido de las 09:00, "N artículos sin triar en D días".
+7. **Migración perezosa**: los bloques sin casilla la reciben al procesar la bandeja (idempotente); se sustituyen también las instrucciones viejas de la cabecera. `--purge` y la pregunta de vaciado desaparecen.
+
+**Consecuencias**:
+- Pros: triaje en piezas pequeñas (un día ≈ 5–15 artículos) que se cierran del todo; cero comandos para el caso normal; el atasco se ve.
+- Contras: un proceso de launchd más por workspace; dos ficheros nuevos por proyecto; lo curado sale de `highlights.md`.
+
+**Verificación**: `tests/test_arxiv.py` (bloques, triaje, migración, aviso, plist) + migración ensayada sobre una copia de la bandeja real (32 bloques, 281 artículos, ninguno perdido).
+
+---
+
 ## ADR-062 — La folla lleva su historia y sus facturas dentro
 
 **Estado**: aceptada (2026-10-27). Enmienda a ADR-054. Diseño: `claude/notes/2026-10-27_ledger-folla-ciclo.md` (workspace).
@@ -1271,7 +1295,7 @@ Tres fricciones reales:
 
 ## ADR-050 — Feed de arXiv: bandeja en `notes/`, config aparte, triaje a highlights
 
-**Estado**: aceptada (2026-09-11).
+**Estado**: aceptada (2026-09-11). Puntos 1 (disparo) y 3 (triaje a highlights) sustituidos por [ADR-063](#adr-063--arxiv-triaje-por-días-curados-aparte-y-disparo-a-las-0900) (2026-12-16).
 
 **Contexto**: el usuario quiere que orbit le traiga cada mañana los artículos nuevos de arXiv que tocan sus temas (neutrinos, Higgs, materia oscura, detectores de xenón/argón/TPC, reconstrucción e identificación, estadística, redes neuronales en física de partículas y astropartículas), y poder marcar los que valen para conservarlos.
 
