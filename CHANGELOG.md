@@ -10,6 +10,18 @@ ver [DECISIONS.md](DECISIONS.md); para código retirado y pasos de revival ver
 
 ---
 
+### Unreleased — save: sincronización con el remoto
+
+- `save` con solo ficheros no trackeados ya no da "✗ Error al hacer el save"
+  (`git commit` fallaba con "nothing to commit"): dice "Sin cambios".
+- Arranque y `end`: nuevo `sync_remote()` tras el save, **haya o no cambios**.
+  Antes el push solo ocurría si ese save tenía algo que guardar, así que los
+  commits de `orbit save` se quedaban en local; y si el remoto había avanzado
+  (otra máquina) el push fallaba con un "Error en push" sin motivo.
+  Ahora: `fetch` → `pull --no-rebase` si vas por detrás → `push` si vas por
+  delante. Pull con conflictos → `merge --abort` (workspace intacto) y se
+  muestra el error de git; errores de fetch/push también se muestran.
+
 ### Unreleased — triaje: lotes con varios grupos + vencidas por familia
 
 - `day fup` / `day @fam`: un lote admite varios grupos en una línea

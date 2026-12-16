@@ -13,6 +13,8 @@ Al salir: `exit`/`quit` (directo) o `end` (save+push antes de salir)
 
 El save+push del arranque y de `end` sigue la regla de `save`: no pregunta, mensaje `sync <fecha hora>`.
 
+`save` solo hace commit (sin red). La sincronización con el remoto va en el arranque y en `end`, haya o no cambios nuevos: `fetch` → si vas por detrás, `pull` (merge) → si vas por delante, `push`. Si el pull choca, se aborta el merge y el workspace queda como estaba; los errores de pull/push se muestran tal cual los da git.
+
 ### Panel de proyecto — shell fijado a un proyecto
 
 ```bash
@@ -1588,7 +1590,7 @@ Al entrar en `orbit shell`:
 
 1. **Doctor** — valida la integridad de logbook, agenda y highlights; ofrece corregir errores
 2. **Ficheros sin trackear** en `🚀proyectos/` — ofrece añadirlos a git
-3. **Cambios sin save** — ofrece hacer save + push (mensaje por defecto: `sync YYYY-MM-DD`)
+3. **Cambios sin save** — save sin preguntar (`sync YYYY-MM-DD HH:MM`); después **sincroniza con el remoto**: pull si vas por detrás, push si vas por delante (aunque no hubiera cambios nuevos)
 4. **gsync** en background + **recordatorios** — sincroniza con Google y programa los recordatorios del día (tras save)
 5. **Cartero** — lanza el proceso background de correo si hay configuración en `orbit.json`
 

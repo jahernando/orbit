@@ -3,7 +3,8 @@
 Three checks, each callable independently:
 
   startup_untracked_check  — stage tracked files; prompt about untracked.
-  startup_commit_offer     — if anything is staged, save (+push) without asking.
+  startup_commit_offer     — if anything is staged, save without asking; then sync_remote.
+  sync_remote              — fetch; pull (merge) if behind; push if ahead; show git errors.
   startup_code_update_check — fetch ORBIT_CODE and offer to pull/merge if behind.
 
 Carved out of ``core/commit.py`` in v0.38: these are about *shell startup*,
@@ -14,6 +15,7 @@ from ``core/shell.py``. ``commit.py`` retains the git primitives and
 import subprocess
 import sys
 from datetime import datetime
+from typing import Optional
 
 from core.config import ORBIT_HOME as ORBIT_DIR
 from core.commit import (
@@ -22,7 +24,6 @@ from core.commit import (
     _git_add_all_tracked,
     _prompt_untracked,
     _can_push,
-    _git_push,
 )
 
 
@@ -207,6 +208,7 @@ def startup_commit_offer() -> None:
     """
     status = [(c, p) for c, p in _git_status() if c != "??"]
     if not status:
+        sync_remote()
         return
 
     n = len(status)
@@ -221,11 +223,11 @@ def startup_commit_offer() -> None:
         return
 
     msg = f"sync {datetime.now().strftime('%Y-%m-%d %H:%M')}"
-    can_push = _can_push()
 
     rc = _git_commit(msg)
     if rc != 0:
         print("  ✗ Error al hacer el save.")
+        sync_remote()
         return
 
     print(f"  ✓ Save: \"{msg}\"")
@@ -233,9 +235,84 @@ def startup_commit_offer() -> None:
     from views.render.render import render_changed_to_cloud_background
     render_changed_to_cloud_background()
 
-    if can_push:
-        rc = _git_push()
-        if rc == 0:
-            print("  ✓ Push realizado.")
-        else:
-            print("  ⚠️  Error en push (puedes hacerlo manualmente con: git push)")
+    sync_remote()
+
+
+# ── Sync with origin (pull + push) ───────────────────────────────────────────
+
+def _git(args: list) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", *args], capture_output=True, text=True,
+                          cwd=ORBIT_DIR)
+
+
+def _git_error(proc: subprocess.CompletedProcess) -> str:
+    """Last meaningful lines of git's output, indented for the shell."""
+    text = (proc.stderr or proc.stdout or "").strip()
+    lines = [l for l in text.splitlines() if l.strip() and not l.startswith("hint:")]
+    return "\n".join(f"      {l}" for l in lines[-6:]) or "      (sin mensaje de git)"
+
+
+def _ahead_behind() -> Optional[tuple]:
+    """(ahead, behind) of HEAD vs its upstream, or None without upstream."""
+    proc = _git(["rev-list", "--left-right", "--count", "HEAD...@{u}"])
+    if proc.returncode != 0:
+        return None
+    try:
+        ahead, behind = (int(x) for x in proc.stdout.split())
+    except ValueError:
+        return None
+    return ahead, behind
+
+
+def sync_remote() -> None:
+    """Bring the workspace in step with origin: fetch, pull if behind, push if ahead.
+
+    Runs at shell startup and at ``end`` whether or not there was anything
+    to save, so commits made with ``orbit save`` (which never pushes) reach
+    the remote. A pull is a merge (never a rebase); if it conflicts, it is
+    aborted and the workspace left as it was, with git's error shown. Push
+    errors are shown too, never swallowed. tty-only, like the save.
+    """
+    if not sys.stdin.isatty() or not _can_push():
+        return
+    try:
+        fetch = _git(["fetch", "--quiet", "origin"])
+    except FileNotFoundError:
+        return
+    if fetch.returncode != 0:
+        print("  ⚠️  No se pudo consultar el remoto (git fetch); ni pull ni push:")
+        print(_git_error(fetch))
+        return
+
+    state = _ahead_behind()
+    if state is None:
+        return
+    ahead, behind = state
+
+    if behind:
+        pull = _git(["pull", "--no-rebase", "--no-edit"])
+        if pull.returncode != 0:
+            if _git(["rev-parse", "-q", "--verify", "MERGE_HEAD"]).returncode == 0:
+                _git(["merge", "--abort"])
+                print(f"  ⚠️  Pull con conflictos ({behind} commit"
+                      f"{'s' if behind != 1 else ''} del remoto): merge abortado, "
+                      "el workspace queda como estaba; ni push.")
+            else:
+                print("  ⚠️  Error en pull; ni push:")
+            print(_git_error(pull))
+            print("      Resuélvelo a mano: git pull && git push")
+            return
+        print(f"  ✓ Pull: {behind} commit{'s' if behind != 1 else ''} traído"
+              f"{'s' if behind != 1 else ''} del remoto.")
+        state = _ahead_behind()
+        ahead = state[0] if state else 0
+
+    if not ahead:
+        return
+    push = _git(["push"])
+    if push.returncode == 0:
+        print(f"  ✓ Push: {ahead} commit{'s' if ahead != 1 else ''} subido"
+              f"{'s' if ahead != 1 else ''}.")
+    else:
+        print("  ⚠️  Error en push:")
+        print(_git_error(push))
